@@ -14,6 +14,7 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
   const [error, setError] = useState<string | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [openSection, setOpenSection] = useState<string | null>(null);
+  const [openHostGroup, setOpenHostGroup] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -38,7 +39,8 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
     return <div class="hp-alert">Audit error: {error}</div>;
   }
 
-  if (!data || !data.available) {
+  const hasHostBase = Boolean(data?.hostTokenBase?.available && data.hostTokenBase.groups.length > 0);
+  if (!data || (!data.available && !hasHostBase)) {
     return (
       <section class="hp-card">
         <h2>AGY Prompt Budget Audit</h2>
@@ -52,10 +54,69 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
   const toolTotal = Math.max(1, data.toolSchemaTokens || 1);
   const sysPct = Math.round(((data.systemPromptTokens || 0) / totalFixed) * 100);
   const toolPct = Math.max(0, 100 - sysPct);
+  const hostBaseTotal = Math.max(1, data.hostTokenBase?.totalTokens || 1);
 
   return (
     <div class="hp-stack">
-      {/* Top Fixed Overhead Summary */}
+      {/* Host Exact Customization Token Base (GetTokenBase) */}
+      {hasHostBase && data.hostTokenBase && (
+        <section class="hp-card">
+          <div class="hp-card-head hp-wrap">
+            <h2>
+              Host Static Customization Budget{' '}
+              <span class="hp-approx-tag">GetTokenBase · Exact</span>
+            </h2>
+            <span class="hp-pill tone-ok">{fmtTokens(data.hostTokenBase.totalTokens)} tok</span>
+          </div>
+          <div class="hp-rank-list">
+            {data.hostTokenBase.groups.map((grp) => {
+              const isOpen = openHostGroup === grp.id;
+              const pct = Math.round((grp.tokens / hostBaseTotal) * 1000) / 10;
+              return (
+                <div key={grp.id} class="hp-rank-group">
+                  <button
+                    type="button"
+                    class="hp-rank-btn"
+                    onClick={() => setOpenHostGroup(isOpen ? null : grp.id)}
+                  >
+                    <div class="hp-rank-top">
+                      <span class="hp-rank-label">
+                        {grp.items.length > 0 ? (isOpen ? '▾ ' : '▸ ') : ''}
+                        {grp.name} <span class="hp-dim">({grp.count})</span>
+                      </span>
+                      <span class="hp-mono">
+                        {fmtTokens(grp.tokens)} <span class="hp-dim">({pct}%)</span>
+                      </span>
+                    </div>
+                    <div class="hp-bar-bg">
+                      <span
+                        style={{
+                          width: `${Math.min(100, pct)}%`,
+                          background: grp.id === 'mcpTools' ? 'var(--prism-injected)' : 'var(--prism-tools)',
+                        }}
+                      />
+                    </div>
+                  </button>
+                  {isOpen && grp.items.length > 0 && (
+                    <div class="hp-sub-rank">
+                      {grp.items.map((item) => (
+                        <div key={item.name} class="hp-sub-rank-row">
+                          <span class="hp-mono">{item.name}</span>
+                          <span class="hp-mono hp-dim">{fmtTokens(item.tokens)} tok</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Top Fixed Overhead Summary (gen_metadata protobuf) */}
+      {data.available && (
+      <>
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
           <h2>Fixed Prompt Overhead <span class="hp-approx-tag">≈ latest gen_metadata #{data.genMetadataIndex}</span></h2>
@@ -226,6 +287,8 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
           </div>
         </section>
       </div>
+      </>
+      )}
     </div>
   );
 }

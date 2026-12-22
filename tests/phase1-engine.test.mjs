@@ -12,8 +12,10 @@ import {
   fetchGeneratorMetadata,
   fetchGeneratorMetadataFromList,
   fetchStreamContextWindowUsage,
+  fetchTokenBase,
   getLsClientDiagnostics,
   normalizeHostContextUsage,
+  normalizeTokenBaseDrilldown,
   parseGoDurationMs,
   resetLsClientState,
 } from '../src/core/ls-client.mjs';
@@ -722,6 +724,77 @@ test('StreamAgentStateUpdates Connect envelope decodes first-frame host tokenGro
 
     // Verify normalization directly on missing groups
     assert.equal(normalizeHostContextUsage({}), null);
+  } finally {
+    resetLsClientState();
+    await new Promise((r) => srv.close(r));
+    if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+  }
+});
+
+test('GetTokenBase flattens nested MCP/Skills/Rules drilldowns and integrates with session.promptAudit', async () => {
+  const srv = createServer((req, res) => {
+    req.resume();
+    if (req.url?.endsWith('/GetTokenBase')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          customizationTokenBase: {
+            groups: [
+              {
+                type: 'TOKEN_TYPE_MCP_TOOLS',
+                name: 'MCP Tools',
+                numTokens: 5200,
+                children: [
+                  {
+                    name: 'Hakimem_memory',
+                    numTokens: 3000,
+                    children: [
+                      { name: 'memory_remember', numTokens: 1800 },
+                      { name: 'memory_search', numTokens: 1200 },
+                    ],
+                  },
+                  { name: 'agy-voice_voice', numTokens: 2200 },
+                ],
+              },
+              {
+                type: 'TOKEN_TYPE_RULES',
+                name: 'Rules',
+                numTokens: 4100,
+                children: [{ name: 'user_global', numTokens: 4100 }],
+              },
+            ],
+          },
+        }),
+      );
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  try {
+    process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${port}`;
+    resetLsClientState();
+
+    const base = await fetchTokenBase();
+    assert.equal(base?.available, true);
+    assert.equal(base?.totalTokens, 9300);
+    assert.equal(base?.groups.length, 2);
+    const mcp = base?.groups.find((g) => g.id === 'mcpTools');
+    assert.equal(mcp?.tokens, 5200);
+    assert.equal(mcp?.items[0].name, 'agy-voice_voice');
+    assert.equal(mcp?.items[1].name, 'Hakimem_memory · memory_remember');
+
+    assert.equal(normalizeTokenBaseDrilldown({}), null);
+
+    const auditResp = await handlePrismRoute('session.promptAudit', {
+      conversationId: 'nonexistent-audit-conv-1',
+    });
+    assert.equal(auditResp.hostTokenBase?.totalTokens, 9300);
   } finally {
     resetLsClientState();
     await new Promise((r) => srv.close(r));

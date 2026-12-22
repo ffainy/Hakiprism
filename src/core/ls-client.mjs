@@ -727,6 +727,100 @@ export async function fetchStreamContextWindowUsage(
   });
 }
 
+function flattenTokenBaseChildren(items, prefix = '', depth = 0, out = []) {
+  if (!Array.isArray(items) || depth > 2 || out.length >= 64) return out;
+  for (const item of items) {
+    if (out.length >= 64) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const name = cleanLabel(item.name, 160);
+    const tokens = parseTokenCount(item.numTokens ?? item.tokens);
+    const children = Array.isArray(item.children) ? item.children : [];
+    const label = prefix && name ? `${prefix} · ${name}` : name;
+    if (children.length > 0 && depth < 1) {
+      const before = out.length;
+      flattenTokenBaseChildren(children, name, depth + 1, out);
+      if (out.length === before && label && tokens !== null && tokens > 0) {
+        out.push({ name: label, tokens });
+      }
+    } else if (label && tokens !== null && tokens > 0) {
+      out.push({ name: label, tokens });
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalizes `GetTokenBase` response (`customizationTokenBase.groups[]`)
+ * into bounded per-category drilldowns for Prompt Budget Audit.
+ */
+export function normalizeTokenBaseDrilldown(response) {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
+  const base = response.customizationTokenBase;
+  if (!base || typeof base !== 'object' || Array.isArray(base) || !Array.isArray(base.groups)) {
+    return null;
+  }
+
+  const byId = new Map();
+  for (const group of base.groups) {
+    if (!group || typeof group !== 'object' || Array.isArray(group)) continue;
+    const type = cleanLabel(group.type, 48);
+    const name = cleanLabel(group.name, 64);
+    const id = HOST_GROUP_IDS.get(type) || HOST_GROUP_IDS.get(name.toLowerCase());
+    if (!id) continue;
+
+    const rawChildren = Array.isArray(group.children) ? group.children : [];
+    const items = flattenTokenBaseChildren(rawChildren, '', 0, []);
+    const groupTokens =
+      parseTokenCount(group.numTokens ?? group.tokens) ??
+      items.reduce((sum, it) => sum + it.tokens, 0);
+    if (items.length === 0 && !(groupTokens > 0)) continue;
+
+    const prev = byId.get(id);
+    const mergedItems = [...(prev?.items || []), ...items]
+      .sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name))
+      .slice(0, 64);
+    const totalCount = (prev?.count || 0) + (rawChildren.length || items.length);
+    byId.set(id, {
+      id,
+      name: prev?.name || name || id,
+      tokens: (prev?.tokens || 0) + groupTokens,
+      count: totalCount || mergedItems.length,
+      items: mergedItems,
+    });
+  }
+
+  const groups = HOST_GROUP_ORDER.map((id) => byId.get(id)).filter(Boolean);
+  if (groups.length === 0) return null;
+
+  const totalTokens = groups.reduce((sum, g) => sum + g.tokens, 0);
+  return {
+    available: true,
+    source: 'GetTokenBase',
+    totalTokens,
+    groups,
+  };
+}
+
+/**
+ * Fetches on-demand static customization token base (MCP tools, Skills, Rules, Subagents, Plugins).
+ * Fails soft (returns null) without invalidating the active LS endpoint.
+ */
+export async function fetchTokenBase({ timeoutMs = 3_000, maxBytes = 2 * 1024 * 1024, signal = null } = {}) {
+  const json = await callLsRpc(
+    'GetTokenBase',
+    {},
+    {
+      timeoutMs,
+      wallTimeoutMs: timeoutMs + 1_000,
+      maxBytes,
+      signal,
+      isolateHttpErrors: true,
+    },
+  );
+  if (!json) return null;
+  return normalizeTokenBaseDrilldown(json);
+}
+
 export async function fetchGeneratorMetadata(conversationId, { signal = null } = {}) {
   if (!conversationId) return null;
   const json = await callLsRpc(

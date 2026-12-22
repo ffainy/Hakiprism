@@ -237,6 +237,18 @@ export interface PromptAuditData {
       schemaChars: number;
     }>;
   }>;
+  hostTokenBase?: {
+    available: boolean;
+    source: string;
+    totalTokens: number;
+    groups: Array<{
+      id: string;
+      name: string;
+      tokens: number;
+      count: number;
+      items: Array<{ name: string; tokens: number }>;
+    }>;
+  } | null;
 }
 
 export interface FileActivityItem {

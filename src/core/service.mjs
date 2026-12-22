@@ -8,7 +8,11 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildSessionFleet, extractActivity } from './activity.mjs';
 import { sharedIndexStore } from './index-db.mjs';
-import { fetchGeneratorMetadata, fetchStreamContextWindowUsage } from './ls-client.mjs';
+import {
+  fetchGeneratorMetadata,
+  fetchStreamContextWindowUsage,
+  fetchTokenBase,
+} from './ls-client.mjs';
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
 import { classifyModel, estimateCostUsd } from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
@@ -1234,7 +1238,18 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         err.status = 400;
         throw err;
       }
-      return readLatestPromptAudit(cid);
+      const [audit, hostTokenBase] = await Promise.all([
+        Promise.resolve(readLatestPromptAudit(cid)),
+        context.tokenBaseOverride
+          ? Promise.resolve(context.tokenBaseOverride)
+          : params.skipLs
+            ? Promise.resolve(null)
+            : fetchTokenBase({ signal: context.signal || null }),
+      ]);
+      return {
+        ...audit,
+        hostTokenBase: hostTokenBase || null,
+      };
     }
 
     case 'session.activity': {

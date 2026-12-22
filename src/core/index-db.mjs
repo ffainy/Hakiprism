@@ -3,15 +3,21 @@
  * plus a bounded 3-entry LRU detail cache with 5-minute idle eviction.
  *
  * Strictly zero background polling: sync only runs on explicit demand.
+ * Supports async 64 KiB chunked streaming with byte-offset & SHA-256 anchor continuation.
  */
 
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { readdir as fsReaddir, stat as fsStat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { getAgyPaths, getIndexDbPath } from './paths.mjs';
-import { parseConversationTranscript, summarizeTranscriptFile } from './transcript.mjs';
+import {
+  parseConversationTranscript,
+  streamSummarizeTranscriptFile,
+  summarizeTranscriptFile,
+} from './transcript.mjs';
 
-const INDEX_SCHEMA_VERSION = 3;
+const INDEX_SCHEMA_VERSION = 4;
 const LRU_MAX_ENTRIES = 3;
 const LRU_IDLE_MS = 5 * 60_000;
 
@@ -32,6 +38,7 @@ export class HakiprismIndexStore {
     db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
+      PRAGMA cache_size = -2048;
       CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -41,13 +48,26 @@ export class HakiprismIndexStore {
         mtime_ms INTEGER NOT NULL,
         size_bytes INTEGER NOT NULL,
         indexed_at INTEGER NOT NULL,
+        last_byte_offset INTEGER NOT NULL DEFAULT 0,
+        anchors_json TEXT,
         summary_json TEXT NOT NULL
       );
     `);
 
     const verRow = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
     if (!verRow || Number(verRow.value) !== INDEX_SCHEMA_VERSION) {
-      db.exec('DELETE FROM session_index;');
+      db.exec('DROP TABLE IF EXISTS session_index;');
+      db.exec(`
+        CREATE TABLE session_index (
+          conversation_id TEXT PRIMARY KEY,
+          mtime_ms INTEGER NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          indexed_at INTEGER NOT NULL,
+          last_byte_offset INTEGER NOT NULL DEFAULT 0,
+          anchors_json TEXT,
+          summary_json TEXT NOT NULL
+        );
+      `);
       db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
         String(INDEX_SCHEMA_VERSION),
       );
@@ -55,6 +75,10 @@ export class HakiprismIndexStore {
 
     this.#db = db;
     return db;
+  }
+
+  getDatabase() {
+    return this.#ensureDb();
   }
 
   close() {
@@ -70,8 +94,160 @@ export class HakiprismIndexStore {
   }
 
   /**
-   * Incrementally syncs all transcript.jsonl files under ~/.gemini/antigravity/brain/.
-   * Unchanged files (same mtime_ms & size_bytes) are skipped in O(1) without reading disk contents.
+   * Async streaming incremental sync for all transcript.jsonl files under ~/.gemini/antigravity/brain/.
+   * - Unchanged files (same mtime_ms & size_bytes) skip in O(1) without reading disk.
+   * - Appended files verify head/tail SHA-256 anchors and stream only newly appended bytes.
+   * - Truncated/rewritten/rewound files fall back seamlessly to a chunked full rescan.
+   */
+  async syncIndexAsync() {
+    const t0 = performance.now();
+    const db = this.#ensureDb();
+    const { brainDir } = getAgyPaths();
+
+    const existingRows = db
+      .prepare(
+        'SELECT conversation_id, mtime_ms, size_bytes, last_byte_offset, anchors_json, summary_json FROM session_index',
+      )
+      .all();
+    const cachedMeta = new Map();
+    for (const r of existingRows) {
+      cachedMeta.set(r.conversation_id, {
+        mtimeMs: Number(r.mtime_ms),
+        sizeBytes: Number(r.size_bytes),
+        lastByteOffset: Number(r.last_byte_offset || 0),
+        anchorsJson: r.anchors_json || null,
+        summaryJson: r.summary_json,
+      });
+    }
+
+    const rollups = new Map();
+    const liveIds = new Set();
+    let scanned = 0;
+    let reindexed = 0;
+    let incrementalAppended = 0;
+    let skipped = 0;
+
+    if (existsSync(brainDir)) {
+      let dirs = [];
+      try {
+        dirs = await fsReaddir(brainDir, { withFileTypes: true });
+      } catch {
+        dirs = [];
+      }
+
+      const pendingUpserts = [];
+      const now = Date.now();
+
+      for (const entry of dirs) {
+        if (!entry.isDirectory()) continue;
+        const convId = entry.name;
+        const tp = join(brainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
+
+        let st;
+        try {
+          st = await fsStat(tp);
+        } catch {
+          continue;
+        }
+        if (!st.isFile()) continue;
+
+        scanned += 1;
+        liveIds.add(convId);
+
+        const mtimeMs = Math.round(st.mtimeMs);
+        const sizeBytes = st.size;
+        const prev = cachedMeta.get(convId);
+
+        if (prev && prev.mtimeMs === mtimeMs && prev.sizeBytes === sizeBytes) {
+          try {
+            rollups.set(convId, JSON.parse(prev.summaryJson));
+            skipped += 1;
+            continue;
+          } catch {
+            // fall through to re-parse corrupted cache entry
+          }
+        }
+
+        let prevSummary = null;
+        let prevAnchors = null;
+        if (prev && prev.lastByteOffset > 0 && prev.anchorsJson) {
+          try {
+            prevSummary = JSON.parse(prev.summaryJson);
+            prevAnchors = JSON.parse(prev.anchorsJson);
+          } catch {
+            prevSummary = null;
+            prevAnchors = null;
+          }
+        }
+
+        const streamed = await streamSummarizeTranscriptFile(tp, {
+          startOffset: prevSummary && prevAnchors ? prev.lastByteOffset : 0,
+          expectedAnchors: prevAnchors,
+          baseRollup: prevSummary,
+        });
+        if (streamed?.summary) {
+          rollups.set(convId, streamed.summary);
+          pendingUpserts.push([
+            convId,
+            mtimeMs,
+            sizeBytes,
+            now,
+            streamed.byteOffset,
+            JSON.stringify(streamed.anchors),
+            JSON.stringify(streamed.summary),
+          ]);
+          reindexed += 1;
+          if (streamed.incremental) incrementalAppended += 1;
+        }
+      }
+
+      if (pendingUpserts.length > 0) {
+        const upsertStmt = db.prepare(`
+          INSERT OR REPLACE INTO session_index
+            (conversation_id, mtime_ms, size_bytes, indexed_at, last_byte_offset, anchors_json, summary_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        db.exec('BEGIN');
+        try {
+          for (const row of pendingUpserts) {
+            upsertStmt.run(...row);
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      }
+    }
+
+    const staleIds = [...cachedMeta.keys()].filter((id) => !liveIds.has(id));
+    if (staleIds.length > 0) {
+      const delStmt = db.prepare('DELETE FROM session_index WHERE conversation_id = ?');
+      db.exec('BEGIN');
+      try {
+        for (const id of staleIds) delStmt.run(id);
+        db.exec('COMMIT');
+      } catch {
+        db.exec('ROLLBACK');
+      }
+    }
+
+    const durationMs = Math.round((performance.now() - t0) * 10) / 10;
+    return {
+      rollups,
+      stats: {
+        scanned,
+        reindexed,
+        incrementalAppended,
+        skipped,
+        removed: staleIds.length,
+        durationMs,
+      },
+    };
+  }
+
+  /**
+   * Synchronous fallback sync (kept for sync callers and legacy tests).
    */
   syncIndex() {
     const t0 = performance.now();
@@ -99,8 +275,9 @@ export class HakiprismIndexStore {
     if (existsSync(brainDir)) {
       const dirs = readdirSync(brainDir, { withFileTypes: true });
       const upsertStmt = db.prepare(`
-        INSERT OR REPLACE INTO session_index (conversation_id, mtime_ms, size_bytes, indexed_at, summary_json)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT OR REPLACE INTO session_index
+          (conversation_id, mtime_ms, size_bytes, indexed_at, last_byte_offset, anchors_json, summary_json)
+        VALUES (?, ?, ?, ?, 0, NULL, ?)
       `);
 
       const pendingUpserts = [];
@@ -131,7 +308,7 @@ export class HakiprismIndexStore {
             skipped += 1;
             continue;
           } catch {
-            // fall through to re-parse corrupted cache entry
+            // fall through
           }
         }
 
@@ -157,7 +334,6 @@ export class HakiprismIndexStore {
       }
     }
 
-    // Remove deleted sessions
     const staleIds = [...cachedMeta.keys()].filter((id) => !liveIds.has(id));
     if (staleIds.length > 0) {
       const delStmt = db.prepare('DELETE FROM session_index WHERE conversation_id = ?');
@@ -173,7 +349,7 @@ export class HakiprismIndexStore {
     const durationMs = Math.round((performance.now() - t0) * 10) / 10;
     return {
       rollups,
-      stats: { scanned, reindexed, skipped, removed: staleIds.length, durationMs },
+      stats: { scanned, reindexed, incrementalAppended: 0, skipped, removed: staleIds.length, durationMs },
     };
   }
 
@@ -203,7 +379,6 @@ export class HakiprismIndexStore {
         const st = statSync(existing.parsed.filePath);
         if (Math.round(st.mtimeMs) === existing.mtimeMs && st.size === existing.sizeBytes) {
           existing.lastAccessMs = Date.now();
-          // Refresh LRU order
           this.#detailLru.delete(key);
           this.#detailLru.set(key, existing);
           return existing.parsed;

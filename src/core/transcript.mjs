@@ -7,7 +7,11 @@
  *    for single-session cockpit, timeline, context browser, and file/command activity.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { open as fsOpen } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
+import { setImmediate as yieldEventLoop } from 'node:timers/promises';
 import { getTranscriptPaths } from './paths.mjs';
 import { classifyModel, estimateCostUsd, estimateTokens } from './pricing.mjs';
 
@@ -188,9 +192,250 @@ function createDailyBucket() {
   };
 }
 
+function createRollupState(base = null) {
+  if (base && typeof base === 'object') {
+    return {
+      dailyBuckets: structuredClone(base.dailyBuckets || {}),
+      modelTotals: structuredClone(base.modelTotals || {}),
+      toolTally: { ...(base.toolTally || {}) },
+      skillTally: { ...(base.skillTally || {}) },
+      cmdTally: { ...(base.cmdTally || {}) },
+      totalInputTokens: Number(base.totalInputTokens || 0),
+      totalCacheReadTokens: Number(base.totalCacheReadTokens || 0),
+      totalCacheWriteTokens: Number(base.totalCacheWriteTokens || 0),
+      totalOutputTokens: Number(base.totalOutputTokens || 0),
+      peakContext: Number(base.peakContext || 0),
+      plannerCalls: Number(base.plannerCalls || 0),
+      turnCount: Number(base.turnCount || 0),
+      stepCount: Number(base.stepCount || 0),
+      toolCallCount: Number(base.toolCallCount || 0),
+      checkpointCount: Number(base.checkpointCount || 0),
+      errorCount: Number(base.errorCount || 0),
+      activeMs: Number(base.activeMs || 0),
+      firstTs: Number(base.firstTs || 0),
+      lastTs: Number(base.lastTs || 0),
+      prevStepTs: Number(base.lastTs || 0),
+      lastModel: String(base.lastModel || ''),
+      totalCostUsd: Number(base.totalCostUsd || 0),
+      maxStepIndex: Number.isInteger(base.maxStepIndex) ? base.maxStepIndex : -1,
+    };
+  }
+  return {
+    dailyBuckets: {},
+    modelTotals: {},
+    toolTally: {},
+    skillTally: {},
+    cmdTally: {},
+    totalInputTokens: 0,
+    totalCacheReadTokens: 0,
+    totalCacheWriteTokens: 0,
+    totalOutputTokens: 0,
+    peakContext: 0,
+    plannerCalls: 0,
+    turnCount: 0,
+    stepCount: 0,
+    toolCallCount: 0,
+    checkpointCount: 0,
+    errorCount: 0,
+    activeMs: 0,
+    firstTs: 0,
+    lastTs: 0,
+    prevStepTs: 0,
+    lastModel: '',
+    totalCostUsd: 0,
+    maxStepIndex: -1,
+  };
+}
+
+function foldTranscriptRow(state, obj) {
+  if (!obj || typeof obj !== 'object') return;
+  const rawIdx = obj.step_index;
+  if (
+    rawIdx !== undefined &&
+    rawIdx !== null &&
+    rawIdx !== '' &&
+    Number.isInteger(Number(rawIdx)) &&
+    Number(rawIdx) >= 0
+  ) {
+    const idxNum = Number(rawIdx);
+    if (idxNum > state.maxStepIndex) state.maxStepIndex = idxNum;
+  }
+
+  state.stepCount += 1;
+  const ts = obj.created_at ? Date.parse(obj.created_at) : 0;
+  const day = Number.isFinite(ts) && ts > 0 ? localDateKey(ts) : 'unknown';
+  let stepActiveGap = 0;
+  if (Number.isFinite(ts) && ts > 0) {
+    if (!state.firstTs || ts < state.firstTs) state.firstTs = ts;
+    if (ts > state.lastTs) state.lastTs = ts;
+    if (state.prevStepTs > 0 && ts > state.prevStepTs) {
+      const gap = ts - state.prevStepTs;
+      if (gap <= 5 * 60_000) {
+        state.activeMs += gap;
+        stepActiveGap = gap;
+      }
+    }
+    state.prevStepTs = ts;
+  }
+
+  if (day !== 'unknown' && stepActiveGap > 0) {
+    const b = (state.dailyBuckets[day] ||= createDailyBucket());
+    b.activeMs += stepActiveGap;
+  }
+
+  const type = obj.type;
+  if (type === 'USER_INPUT') {
+    state.turnCount += 1;
+    const slash = extractSlashSkillFromUserText(obj.content);
+    if (slash) addToMap(state.skillTally, slash, 1);
+    if (day !== 'unknown') {
+      const b = (state.dailyBuckets[day] ||= createDailyBucket());
+      b.turns += 1;
+    }
+  } else if (type === 'PLANNER_RESPONSE') {
+    state.plannerCalls += 1;
+    const inTok = Number(obj.input_tokens || 0);
+    const cacheTok = Number(obj.cache_read_tokens || 0);
+    const cacheWriteTok = Number(obj.cache_write_tokens ?? obj.cacheWriteTokens ?? 0);
+    const outTok = Number(obj.output_tokens || 0);
+    const ctxSize = inTok + cacheTok + cacheWriteTok;
+    if (ctxSize > state.peakContext) state.peakContext = ctxSize;
+
+    state.totalInputTokens += inTok;
+    state.totalCacheReadTokens += cacheTok;
+    state.totalCacheWriteTokens += cacheWriteTok;
+    state.totalOutputTokens += outTok;
+
+    const model = String(obj.model || 'unknown').trim() || 'unknown';
+    state.lastModel = model;
+    const cost = estimateCostUsd(model, {
+      inputTokens: inTok,
+      cacheReadTokens: cacheTok,
+      cacheWriteTokens: cacheWriteTok,
+      outputTokens: outTok,
+      date: day !== 'unknown' ? day : '',
+    });
+    state.totalCostUsd += cost;
+
+    const mRec = (state.modelTotals[model] ||= {
+      model,
+      family: classifyModel(model).id,
+      calls: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+    });
+    mRec.calls += 1;
+    mRec.inputTokens += inTok;
+    mRec.cacheReadTokens += cacheTok;
+    mRec.cacheWriteTokens += cacheWriteTok;
+    mRec.outputTokens += outTok;
+    mRec.costUsd = Math.round((mRec.costUsd + cost) * 10_000) / 10_000;
+
+    const stepTools = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
+    let validToolCount = 0;
+    for (const tc of stepTools) {
+      const tName = String(tc?.name || '').trim();
+      if (!tName) continue;
+      validToolCount += 1;
+      state.toolCallCount += 1;
+      addToMap(state.toolTally, tName, 1);
+
+      const args = unwrapToolArgs(tc.args);
+      if (tName === 'read_file' || tName === 'view_file') {
+        const p = args.Path || args.AbsolutePath || args.path || '';
+        const sk = extractSkillFromReadPath(p);
+        if (sk) addToMap(state.skillTally, sk, 1);
+      } else if (tName === 'run_command') {
+        const prog = extractShellProgram(args.CommandLine || args.command || '');
+        if (prog) addToMap(state.cmdTally, prog, 1);
+      }
+    }
+
+    if (day !== 'unknown') {
+      const b = (state.dailyBuckets[day] ||= createDailyBucket());
+      b.inputTokens += inTok;
+      b.cacheReadTokens += cacheTok;
+      b.cacheWriteTokens += cacheWriteTok;
+      b.outputTokens += outTok;
+      b.calls += 1;
+      b.toolCalls += validToolCount;
+      b.costUsd = Math.round((b.costUsd + cost) * 10_000) / 10_000;
+
+      const dm = (b.models[model] ||= {
+        calls: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+      });
+      dm.calls += 1;
+      dm.inputTokens += inTok;
+      dm.cacheReadTokens += cacheTok;
+      dm.cacheWriteTokens += cacheWriteTok;
+      dm.outputTokens += outTok;
+      dm.costUsd = Math.round((dm.costUsd + cost) * 10_000) / 10_000;
+    }
+  } else if (type === 'CHECKPOINT') {
+    state.checkpointCount += 1;
+    if (day !== 'unknown') {
+      const b = (state.dailyBuckets[day] ||= createDailyBucket());
+      b.checkpoints += 1;
+    }
+  } else if (type === 'ERROR_MESSAGE') {
+    state.errorCount += 1;
+    if (day !== 'unknown') {
+      const b = (state.dailyBuckets[day] ||= createDailyBucket());
+      b.errors += 1;
+    }
+  } else if (type === 'GENERIC' && typeof obj.exit_code === 'number' && obj.exit_code !== 0) {
+    state.errorCount += 1;
+    if (day !== 'unknown') {
+      const b = (state.dailyBuckets[day] ||= createDailyBucket());
+      b.errors += 1;
+    }
+  }
+}
+
+function finalizeRollupState(state, stat) {
+  return {
+    mtimeMs: Math.round(stat.mtimeMs),
+    sizeBytes: stat.size,
+    firstTs: state.firstTs,
+    lastTs: state.lastTs,
+    maxStepIndex: state.maxStepIndex,
+    stepCount: state.stepCount,
+    turnCount: state.turnCount,
+    plannerCalls: state.plannerCalls,
+    toolCallCount: state.toolCallCount,
+    checkpointCount: state.checkpointCount,
+    errorCount: state.errorCount,
+    activeMs: state.activeMs,
+    lastModel: state.lastModel,
+    peakContext: state.peakContext,
+    totalInputTokens: state.totalInputTokens,
+    totalCacheReadTokens: state.totalCacheReadTokens,
+    totalCacheWriteTokens: state.totalCacheWriteTokens,
+    totalOutputTokens: state.totalOutputTokens,
+    totalTokens:
+      state.totalInputTokens +
+      state.totalCacheReadTokens +
+      state.totalCacheWriteTokens +
+      state.totalOutputTokens,
+    totalCostUsd: Math.round(state.totalCostUsd * 10_000) / 10_000,
+    dailyBuckets: state.dailyBuckets,
+    modelTotals: state.modelTotals,
+    toolTally: state.toolTally,
+    skillTally: state.skillTally,
+    cmdTally: state.cmdTally,
+  };
+}
+
 /**
- * Lightweight single-pass rollup for the incremental SQLite overview cache.
- * Does NOT retain message bodies or tool outputs in memory.
+ * Lightweight synchronous single-pass rollup (kept for legacy/sync callers).
  */
 export function summarizeTranscriptFile(filePath) {
   if (!filePath || !existsSync(filePath)) return null;
@@ -209,200 +454,192 @@ export function summarizeTranscriptFile(filePath) {
     }
   }
   const rows = dedupeTranscriptRows(parsedRows);
+  const state = createRollupState();
+  for (const obj of rows) {
+    foldTranscriptRow(state, obj);
+  }
+  return finalizeRollupState(state, stat);
+}
 
-  const dailyBuckets = {};
-  const modelTotals = {};
-  const toolTally = {};
-  const skillTally = {};
-  const cmdTally = {};
+const ANCHOR_SAMPLE_BYTES = 4096;
 
-  let totalInputTokens = 0;
-  let totalCacheReadTokens = 0;
-  let totalCacheWriteTokens = 0;
-  let totalOutputTokens = 0;
-  let peakContext = 0;
-  let plannerCalls = 0;
-  let turnCount = 0;
-  let stepCount = 0;
-  let toolCallCount = 0;
-  let checkpointCount = 0;
-  let errorCount = 0;
-  let activeMs = 0;
-  let firstTs = 0;
-  let lastTs = 0;
-  let prevStepTs = 0;
-  let lastModel = '';
-  let totalCostUsd = 0;
+async function readSliceSha256(fh, offset, length) {
+  if (length <= 0) return '';
+  const buf = Buffer.allocUnsafe(length);
+  const { bytesRead } = await fh.read(buf, 0, length, offset);
+  return createHash('sha256').update(buf.subarray(0, bytesRead)).digest('hex').slice(0, 24);
+}
 
-  for (let i = 0; i < rows.length; i += 1) {
-    const obj = rows[i];
+async function computeFileAnchors(fh, byteEnd) {
+  if (byteEnd <= 0) return { headHash: '', tailStart: 0, tailHash: '' };
+  const headLen = Math.min(ANCHOR_SAMPLE_BYTES, byteEnd);
+  const headHash = await readSliceSha256(fh, 0, headLen);
+  const tailStart = Math.max(0, byteEnd - ANCHOR_SAMPLE_BYTES);
+  const tailLen = byteEnd - tailStart;
+  const tailHash = tailStart === 0 && tailLen === headLen ? headHash : await readSliceSha256(fh, tailStart, tailLen);
+  return { headHash, tailStart, tailHash };
+}
 
-    stepCount += 1;
-    const ts = obj.created_at ? Date.parse(obj.created_at) : 0;
-    const day = Number.isFinite(ts) && ts > 0 ? localDateKey(ts) : 'unknown';
-    let stepActiveGap = 0;
-    if (Number.isFinite(ts) && ts > 0) {
-      if (!firstTs || ts < firstTs) firstTs = ts;
-      if (ts > lastTs) lastTs = ts;
-      if (prevStepTs > 0 && ts > prevStepTs) {
-        const gap = ts - prevStepTs;
-        // Count gaps up to 5 minutes as active session time
-        if (gap <= 5 * 60_000) {
-          activeMs += gap;
-          stepActiveGap = gap;
-        }
-      }
-      prevStepTs = ts;
+async function verifyAnchors(fh, fileSize, startOffset, expected) {
+  if (!expected || startOffset <= 0 || fileSize < startOffset) return false;
+  const headLen = Math.min(ANCHOR_SAMPLE_BYTES, startOffset);
+  const headHash = await readSliceSha256(fh, 0, headLen);
+  if (headHash !== expected.headHash) return false;
+  const tailStart = Number(expected.tailStart || 0);
+  const tailLen = startOffset - tailStart;
+  if (tailStart < 0 || tailLen <= 0 || tailLen > ANCHOR_SAMPLE_BYTES) return false;
+  const tailHash = await readSliceSha256(fh, tailStart, tailLen);
+  return tailHash === expected.tailHash;
+}
+
+/**
+ * Async chunked (64 KiB) streaming transcript summarizer with SHA-256 head/tail
+ * anchors and incremental byte-offset continuation. Yields to the event loop
+ * between chunks and automatically falls back to a full rescan on truncation,
+ * rewrite, or step_index rewind.
+ */
+export async function streamSummarizeTranscriptFile(
+  filePath,
+  {
+    startOffset = 0,
+    expectedAnchors = null,
+    baseRollup = null,
+    chunkBytes = 64 * 1024,
+  } = {},
+) {
+  if (!filePath || !existsSync(filePath)) return null;
+
+  let fh = null;
+  try {
+    fh = await fsOpen(filePath, 'r');
+    const stat = await fh.stat();
+    const fileSize = stat.size;
+
+    let incremental = false;
+    let readPos = 0;
+    if (
+      startOffset > 0 &&
+      expectedAnchors &&
+      baseRollup &&
+      (await verifyAnchors(fh, fileSize, startOffset, expectedAnchors))
+    ) {
+      incremental = true;
+      readPos = startOffset;
     }
 
-    if (day !== 'unknown' && stepActiveGap > 0) {
-      const b = (dailyBuckets[day] ||= createDailyBucket());
-      b.activeMs += stepActiveGap;
-    }
+    const runPass = async (fromOffset, isInc) => {
+      const buf = Buffer.allocUnsafe(chunkBytes);
+      const decoder = new StringDecoder('utf8');
+      let leftover = '';
+      let pos = fromOffset;
+      let consumedEnd = fromOffset;
+      const rows = [];
+      let sawRewind = false;
+      const prevMaxIdx = isInc && Number.isInteger(baseRollup?.maxStepIndex) ? baseRollup.maxStepIndex : -1;
 
-    const type = obj.type;
-    if (type === 'USER_INPUT') {
-      turnCount += 1;
-      const slash = extractSlashSkillFromUserText(obj.content);
-      if (slash) addToMap(skillTally, slash, 1);
-      if (day !== 'unknown') {
-        const b = (dailyBuckets[day] ||= createDailyBucket());
-        b.turns += 1;
-      }
-    } else if (type === 'PLANNER_RESPONSE') {
-      plannerCalls += 1;
-      const inTok = Number(obj.input_tokens || 0);
-      const cacheTok = Number(obj.cache_read_tokens || 0);
-      const cacheWriteTok = Number(obj.cache_write_tokens ?? obj.cacheWriteTokens ?? 0);
-      const outTok = Number(obj.output_tokens || 0);
-      const ctxSize = inTok + cacheTok + cacheWriteTok;
-      if (ctxSize > peakContext) peakContext = ctxSize;
+      while (pos < fileSize) {
+        const toRead = Math.min(chunkBytes, fileSize - pos);
+        const { bytesRead } = await fh.read(buf, 0, toRead, pos);
+        if (bytesRead <= 0) break;
 
-      totalInputTokens += inTok;
-      totalCacheReadTokens += cacheTok;
-      totalCacheWriteTokens += cacheWriteTok;
-      totalOutputTokens += outTok;
+        const sliceBuf = buf.subarray(0, bytesRead);
+        const text = leftover + decoder.write(sliceBuf);
+        const parts = text.split('\n');
+        leftover = parts.pop() || '';
 
-      const model = String(obj.model || 'unknown').trim() || 'unknown';
-      lastModel = model;
-      const cost = estimateCostUsd(model, {
-        inputTokens: inTok,
-        cacheReadTokens: cacheTok,
-        cacheWriteTokens: cacheWriteTok,
-        outputTokens: outTok,
-        date: day !== 'unknown' ? day : '',
-      });
-      totalCostUsd += cost;
+        // Track byte boundary of the last complete newline so partial trailing lines are re-read cleanly next pass
+        const lastNl = sliceBuf.lastIndexOf(0x0a);
+        if (lastNl !== -1) {
+          consumedEnd = pos + lastNl + 1;
+        }
 
-      const mRec = (modelTotals[model] ||= {
-        model,
-        family: classifyModel(model).id,
-        calls: 0,
-        inputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        outputTokens: 0,
-        costUsd: 0,
-      });
-      mRec.calls += 1;
-      mRec.inputTokens += inTok;
-      mRec.cacheReadTokens += cacheTok;
-      mRec.cacheWriteTokens += cacheWriteTok;
-      mRec.outputTokens += outTok;
-      mRec.costUsd = Math.round((mRec.costUsd + cost) * 10_000) / 10_000;
+        for (let i = 0; i < parts.length; i += 1) {
+          const line = parts[i].trim();
+          if (!line) continue;
+          try {
+            const obj = JSON.parse(line);
+            if (isInc && obj && typeof obj === 'object') {
+              const rIdx = obj.step_index;
+              if (
+                rIdx !== undefined &&
+                rIdx !== null &&
+                rIdx !== '' &&
+                Number.isInteger(Number(rIdx)) &&
+                Number(rIdx) <= prevMaxIdx
+              ) {
+                sawRewind = true;
+              }
+            }
+            rows.push(obj);
+          } catch {
+            // skip malformed line
+          }
+        }
 
-      const stepTools = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
-      let validToolCount = 0;
-      for (const tc of stepTools) {
-        const tName = String(tc?.name || '').trim();
-        if (!tName) continue;
-        validToolCount += 1;
-        toolCallCount += 1;
-        addToMap(toolTally, tName, 1);
-
-        const args = unwrapToolArgs(tc.args);
-        if (tName === 'read_file' || tName === 'view_file') {
-          const p = args.Path || args.AbsolutePath || args.path || '';
-          const sk = extractSkillFromReadPath(p);
-          if (sk) addToMap(skillTally, sk, 1);
-        } else if (tName === 'run_command') {
-          const prog = extractShellProgram(args.CommandLine || args.command || '');
-          if (prog) addToMap(cmdTally, prog, 1);
+        pos += bytesRead;
+        if (pos < fileSize) {
+          await yieldEventLoop();
         }
       }
 
-      if (day !== 'unknown') {
-        const b = (dailyBuckets[day] ||= createDailyBucket());
-        b.inputTokens += inTok;
-        b.cacheReadTokens += cacheTok;
-        b.cacheWriteTokens += cacheWriteTok;
-        b.outputTokens += outTok;
-        b.calls += 1;
-        b.toolCalls += validToolCount;
-        b.costUsd = Math.round((b.costUsd + cost) * 10_000) / 10_000;
+      // Flush final line if file ends without trailing newline and is valid JSON
+      const tailText = (leftover + decoder.end()).trim();
+      if (tailText) {
+        try {
+          const obj = JSON.parse(tailText);
+          if (isInc && obj && typeof obj === 'object') {
+            const rIdx = obj.step_index;
+            if (
+              rIdx !== undefined &&
+              rIdx !== null &&
+              rIdx !== '' &&
+              Number.isInteger(Number(rIdx)) &&
+              Number(rIdx) <= prevMaxIdx
+            ) {
+              sawRewind = true;
+            }
+          }
+          rows.push(obj);
+          consumedEnd = fileSize;
+        } catch {
+          // leave consumedEnd at last complete newline so incomplete line is retried later
+        }
+      } else {
+        consumedEnd = fileSize;
+      }
 
-        const dm = (b.models[model] ||= {
-          calls: 0,
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          outputTokens: 0,
-          costUsd: 0,
-        });
-        dm.calls += 1;
-        dm.inputTokens += inTok;
-        dm.cacheReadTokens += cacheTok;
-        dm.cacheWriteTokens += cacheWriteTok;
-        dm.outputTokens += outTok;
-        dm.costUsd = Math.round((dm.costUsd + cost) * 10_000) / 10_000;
-      }
-    } else if (type === 'CHECKPOINT') {
-      checkpointCount += 1;
-      if (day !== 'unknown') {
-        const b = (dailyBuckets[day] ||= createDailyBucket());
-        b.checkpoints += 1;
-      }
-    } else if (type === 'ERROR_MESSAGE') {
-      errorCount += 1;
-      if (day !== 'unknown') {
-        const b = (dailyBuckets[day] ||= createDailyBucket());
-        b.errors += 1;
-      }
-    } else if (type === 'GENERIC' && typeof obj.exit_code === 'number' && obj.exit_code !== 0) {
-      errorCount += 1;
-      if (day !== 'unknown') {
-        const b = (dailyBuckets[day] ||= createDailyBucket());
-        b.errors += 1;
-      }
+      return { rows, consumedEnd, sawRewind };
+    };
+
+    let pass = await runPass(readPos, incremental);
+    if (incremental && pass.sawRewind) {
+      // Rewind / step_index overwrite detected in appended tail: fall back to full rescan
+      incremental = false;
+      pass = await runPass(0, false);
+    }
+
+    const deduped = dedupeTranscriptRows(pass.rows);
+    const state = createRollupState(incremental ? baseRollup : null);
+    for (const obj of deduped) {
+      foldTranscriptRow(state, obj);
+    }
+
+    const anchors = await computeFileAnchors(fh, pass.consumedEnd);
+    return {
+      summary: finalizeRollupState(state, stat),
+      byteOffset: pass.consumedEnd,
+      anchors,
+      incremental,
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      await fh?.close();
+    } catch {
+      // ignore
     }
   }
-
-  return {
-    mtimeMs: Math.round(stat.mtimeMs),
-    sizeBytes: stat.size,
-    firstTs,
-    lastTs,
-    stepCount,
-    turnCount,
-    plannerCalls,
-    toolCallCount,
-    checkpointCount,
-    errorCount,
-    activeMs,
-    lastModel,
-    peakContext,
-    totalInputTokens,
-    totalCacheReadTokens,
-    totalCacheWriteTokens,
-    totalOutputTokens,
-    totalTokens: totalInputTokens + totalCacheReadTokens + totalCacheWriteTokens + totalOutputTokens,
-    totalCostUsd: Math.round(totalCostUsd * 10_000) / 10_000,
-    dailyBuckets,
-    modelTotals,
-    toolTally,
-    skillTally,
-    cmdTally,
-  };
 }
 
 /**

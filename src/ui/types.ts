@@ -392,6 +392,7 @@ export interface OverviewData {
   syncStats: {
     scanned: number;
     reindexed: number;
+    incrementalAppended?: number;
     skipped: number;
     removed: number;
     durationMs: number;

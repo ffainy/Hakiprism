@@ -86,7 +86,7 @@ function getDateCutoff(range) {
   return { minDateKey: null, minMs: 0 };
 }
 
-function buildOverview(params = {}, store = sharedIndexStore) {
+async function buildOverview(params = {}, store = sharedIndexStore) {
   const range = ['today', '7d', '30d', 'all'].includes(params.range) ? params.range : '30d';
   const filterDate = typeof params.date === 'string' && params.date.trim() ? params.date.trim() : null;
   const filterTool = typeof params.tool === 'string' && params.tool.trim() ? params.tool.trim() : null;
@@ -98,7 +98,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
   const sortBy = ['recent', 'tokens', 'peak'].includes(params.sort) ? params.sort : 'recent';
   const includeSubagents = Boolean(params.includeSubagents);
 
-  const { rollups, stats: syncStats } = store.syncIndex();
+  const { rollups, stats: syncStats } = await store.syncIndexAsync();
   const summaries = listConversationSummaries();
   const ftsMatches = query ? searchConversationsFts(query) : null;
   const { minDateKey } = getDateCutoff(range);
@@ -1270,7 +1270,7 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         err.status = 400;
         throw err;
       }
-      const { rollups } = store.syncIndex();
+      const { rollups } = await store.syncIndexAsync();
       const summaries = listConversationSummaries();
       return buildSessionFleet(cid, { summariesData: summaries, indexRollupById: rollups });
     }

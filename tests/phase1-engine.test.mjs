@@ -36,6 +36,7 @@ import {
   extractShellProgram,
   extractSkillFromReadPath,
   parseConversationTranscript,
+  streamSummarizeTranscriptFile,
   summarizeTranscriptFile,
   unwrapToolArgs,
 } from '../src/core/transcript.mjs';
@@ -800,6 +801,75 @@ test('GetTokenBase flattens nested MCP/Skills/Rules drilldowns and integrates wi
     await new Promise((r) => srv.close(r));
     if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
     else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+  }
+});
+
+test('async chunked streaming index resumes from byte offset and rescans on rewind or truncation', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-step8-'));
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+  try {
+    const convId = 'step8-stream-001';
+    const logsDir = join(tmpRoot, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tp = join(logsDir, 'transcript.jsonl');
+
+    const initLines = [
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-22T01:00:00Z', content: '<USER_REQUEST>Start</USER_REQUEST>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-22T01:00:02Z', model: 'gemini-4-neon-high', input_tokens: 1000, cache_read_tokens: 500, output_tokens: 100 },
+    ];
+    writeFileSync(tp, initLines.map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+    process.env.HAKIPRISM_AGY_ROOT = tmpRoot;
+
+    // 1. Initial async streaming scan
+    const first = await store.syncIndexAsync();
+    assert.equal(first.stats.reindexed, 1);
+    assert.equal(first.stats.incrementalAppended, 0);
+    assert.equal(first.rollups.get(convId).totalInputTokens, 1000);
+
+    // 2. Append new line -> incremental byte-offset continuation (incrementalAppended === 1)
+    const appended = {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-22T01:00:10Z',
+      model: 'gemini-4-neon-high',
+      input_tokens: 2000,
+      cache_read_tokens: 1000,
+      output_tokens: 200,
+    };
+    writeFileSync(tp, initLines.concat(appended).map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+    const second = await store.syncIndexAsync();
+    assert.equal(second.stats.reindexed, 1);
+    assert.equal(second.stats.incrementalAppended, 1);
+    assert.equal(second.rollups.get(convId).totalInputTokens, 3000);
+    assert.equal(second.rollups.get(convId).plannerCalls, 2);
+
+    // 3. Rewind (append duplicate step_index 2) -> automatically falls back to full rescan without double-counting
+    const rewound = {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-22T01:00:15Z',
+      model: 'gemini-4-neon-high',
+      input_tokens: 500,
+      cache_read_tokens: 0,
+      output_tokens: 50,
+    };
+    writeFileSync(tp, initLines.concat(appended, rewound).map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+    const third = await store.syncIndexAsync();
+    assert.equal(third.stats.reindexed, 1);
+    assert.equal(third.stats.incrementalAppended, 0);
+    assert.equal(third.rollups.get(convId).totalInputTokens, 1500);
+    assert.equal(third.rollups.get(convId).plannerCalls, 2);
+
+    // 4. Direct helper check with tiny chunk size (128B) across multi-chunk lines
+    const direct = await streamSummarizeTranscriptFile(tp, { chunkBytes: 128 });
+    assert.equal(direct?.summary.totalInputTokens, 1500);
+    assert.ok(direct?.anchors.headHash.length > 0);
+  } finally {
+    store.close();
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
 

@@ -4,7 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { applyHakiauraThemeVars, isHakiauraThemeVarsMessage } from './theme-sync';
-import type { PingPayload, PrismTransport, TransportState } from './transport-types';
+import type { InvokeOptions, PingPayload, PrismTransport, TransportState } from './transport-types';
 
 export function createMcpTransport(): PrismTransport {
   const app = new App({ name: 'Hakiprism', version: '0.1.0' }, {});
@@ -82,7 +82,11 @@ export function createMcpTransport(): PrismTransport {
 
   let connectedOnce = false;
 
-  async function invoke<T = unknown>(route: string, params: Record<string, unknown> = {}): Promise<T> {
+  async function invoke<T = unknown>(
+    route: string,
+    params: Record<string, unknown> = {},
+    _options?: InvokeOptions,
+  ): Promise<T> {
     const res = await app.callServerTool({
       name: 'prism_query',
       arguments: {
@@ -146,5 +150,22 @@ export function createMcpTransport(): PrismTransport {
       return { ...state };
     },
     invoke,
+    async openFileInHost(absPath: string) {
+      try {
+        const norm = absPath.replace(/\\/g, '/');
+        const uri = norm.startsWith('/') ? `file://${norm}` : `file:///${norm}`;
+        const rawReq = app as unknown as {
+          request?: (req: unknown, schema?: unknown) => Promise<{ isError?: boolean }>;
+        };
+        if (typeof rawReq.request !== 'function') return false;
+        const result = await rawReq.request({
+          method: 'com.google.antigravity/toggle-aux-pane',
+          params: { tabType: 'fileView', uri },
+        });
+        return !result?.isError;
+      } catch {
+        return false;
+      }
+    },
   };
 }

@@ -3,7 +3,7 @@ import {
   detectThemeFromDocument,
   isHakiauraThemeVarsMessage,
 } from './theme-sync';
-import type { PrismTransport, TransportState } from './transport-types';
+import type { InvokeOptions, PrismTransport, TransportState } from './transport-types';
 
 interface WindowSidecar {
   conversationId?: string | null;
@@ -65,8 +65,12 @@ export function createSidecarTransport(): PrismTransport {
     });
   };
 
-  async function invoke<T = unknown>(route: string, params: Record<string, unknown> = {}): Promise<T> {
-    const payload = {
+  async function invoke<T = unknown>(
+    route: string,
+    params: Record<string, unknown> = {},
+    options?: InvokeOptions,
+  ): Promise<T> {
+    const payload: Record<string, unknown> = {
       route,
       params: {
         conversationId: state.conversationId,
@@ -74,6 +78,9 @@ export function createSidecarTransport(): PrismTransport {
         ...params,
       },
     };
+    if (options?.ifNoneMatch) {
+      payload.ifNoneMatch = options.ifNoneMatch;
+    }
 
     let res: Response;
     if (window.sidecar?.fetch) {
@@ -92,9 +99,13 @@ export function createSidecarTransport(): PrismTransport {
       });
     }
 
-    const json = (await res.json()) as T & { error?: string };
+    const etag = res.headers.get('etag');
+    const json = (await res.json()) as T & { error?: string; etag?: string };
     if (!res.ok) {
       throw new Error(json?.error || `HTTP ${res.status}`);
+    }
+    if (etag && json && typeof json === 'object' && !('etag' in json)) {
+      (json as Record<string, unknown>).etag = etag;
     }
     return json;
   }

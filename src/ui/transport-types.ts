@@ -32,10 +32,19 @@ export interface TransportState {
   error: string | null;
 }
 
+export interface InvokeOptions {
+  ifNoneMatch?: string;
+}
+
 export interface PrismTransport {
   readonly mode: EntryMode;
   connect(): Promise<TransportState>;
-  invoke<T = unknown>(route: string, params?: Record<string, unknown>): Promise<T>;
+  invoke<T = unknown>(
+    route: string,
+    params?: Record<string, unknown>,
+    options?: InvokeOptions,
+  ): Promise<T>;
+  openFileInHost?(absPath: string): Promise<boolean>;
   subscribe(listener: (state: TransportState) => void): () => void;
   getState(): TransportState;
 }

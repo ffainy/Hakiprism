@@ -1,0 +1,414 @@
+export interface ContextBands {
+  system: number;
+  tools: number;
+  user: number;
+  injected: number;
+  assistant: number;
+  toolIo: number;
+}
+
+export interface MilestoneItem {
+  stepIndex: number;
+  turn: number;
+  kind: 'checkpoint' | 'model' | 'subagent' | 'error';
+  label: string;
+}
+
+export interface TimelinePoint {
+  callIndex: number;
+  stepIndex: number;
+  turn: number;
+  createdAt: string;
+  model: string;
+  modelDisplayName: string;
+  modelColor: string;
+  inputTokens: number;
+  cacheReadTokens: number;
+  contextTotal: number;
+  deltaContext: number;
+  outputTokens: number;
+  thinkingOutputTokens: number;
+  responseOutputTokens: number;
+  cacheHitRate: number;
+  ttftMs: number;
+  streamingMs: number;
+  totalModelMs: number;
+  tps: number;
+  toolCalls: string[];
+  bands: ContextBands;
+  milestones: MilestoneItem[];
+  summary: {
+    user: string;
+    inLabel: string;
+    response: string;
+  };
+}
+
+export interface SessionDetailData {
+  found: boolean;
+  conversationId: string;
+  title: string;
+  reason?: string;
+  workspaceName?: string;
+  workspacePath?: string;
+  status?: string;
+  lastModifiedMs?: number;
+  lsEnriched?: boolean;
+  exactOutputSplit?: boolean;
+  contextStats?: {
+    turns: number;
+    steps: number;
+    plannerCalls: number;
+    currentModel: string;
+    modelColor: string;
+    modelSwitches: Array<{ stepIndex: number; turn: number; from: string; to: string; createdAt: string }>;
+    currentContextTokens: number;
+    peakContextTokens: number;
+    maxContextTokens: number;
+    pressurePct: number;
+    mediaCount: number;
+    fileReads: number;
+    fileWrites: number;
+    fileSearches: number;
+    commandCount: number;
+    hasFamily: boolean;
+    subagentCount: number;
+  };
+  tokenStats?: {
+    inputTokens: number;
+    cacheReadTokens: number;
+    outputTokens: number;
+    thinkingOutputTokens: number;
+    responseOutputTokens: number;
+    totalTokens: number;
+    cacheHitRate: number;
+    cacheSavedTokens: number;
+    costUsd: number;
+  };
+  timingStats?: {
+    activeMs: number;
+    ttftTotalMs: number;
+    streamingTotalMs: number;
+    toolTotalMs: number;
+    gapMs: number;
+    medianTtftMs: number;
+    medianTps: number;
+  };
+  currentWindow?: {
+    totalTokens: number;
+    maxContextTokens: number;
+    pressurePct: number;
+    bands: ContextBands;
+    approximate: boolean;
+  };
+  promptAuditSummary?: {
+    available: boolean;
+    systemPromptTokens: number;
+    toolSchemaTokens: number;
+    toolCount: number;
+  };
+  timeline?: TimelinePoint[];
+  milestones?: MilestoneItem[];
+}
+
+export interface BrowserItem {
+  id: string;
+  stepIndex: number;
+  turn: number;
+  category: 'user' | 'injected' | 'skill' | 'assistant' | 'tool_result' | 'event';
+  badge: string;
+  title: string;
+  timestamp: string;
+  tokens: number;
+  preview: string;
+  hasMore: boolean;
+  model?: string;
+  hasThinking?: boolean;
+  hasTools?: boolean;
+  hasAnswer?: boolean;
+  toolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
+  thinkingPreview?: string;
+  toolName?: string | null;
+  toolArgs?: Record<string, unknown> | null;
+  durationMs?: number | null;
+  exitCode?: number | null;
+}
+
+export interface SessionStepsData {
+  found: boolean;
+  conversationId: string;
+  upToStep: number | null;
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+  maxTurn: number;
+  currentTurnDeltaTokens: number;
+  previousTurnsTokens: number;
+  categories: Record<string, { count: number; tokens: number }>;
+  dnaSegments: Array<{
+    id: string;
+    stepIndex: number;
+    turn: number;
+    category: string;
+    label: string;
+    tokens: number;
+  }>;
+  items: BrowserItem[];
+}
+
+export interface StepFullData {
+  found: boolean;
+  stepIndex?: number;
+  type?: string;
+  turn?: number;
+  toolName?: string | null;
+  toolArgs?: Record<string, unknown> | null;
+  thinking?: string | null;
+  reply?: string | null;
+  content?: string | null;
+  error?: string | null;
+}
+
+export interface PromptAuditData {
+  conversationId: string;
+  available: boolean;
+  reason?: string | null;
+  note?: string;
+  genMetadataIndex?: number;
+  totalGenRows?: number;
+  responseModel?: string;
+  modelDisplayName?: string;
+  blobBytes?: number;
+  systemPromptChars?: number;
+  systemPromptTokens?: number;
+  toolCount?: number;
+  toolSchemaTokens?: number;
+  totalFixedTokens?: number;
+  systemSections?: Array<{ name: string; chars: number; tokens: number; preview: string }>;
+  rulesBreakdown?: Array<{
+    id: string;
+    label: string;
+    sourcePath: string | null;
+    scope: string;
+    chars: number;
+    tokens: number;
+    preview: string;
+  }>;
+  skillsBreakdown?: Array<{ name: string; path: string; description: string; chars: number; tokens: number }>;
+  mcpServersBreakdown?: Array<{
+    serverName: string;
+    eagerCount: number;
+    lazyCount: number;
+    eager: string[];
+    lazy: string[];
+    chars: number;
+    tokens: number;
+  }>;
+  toolGroups?: Array<{
+    group: string;
+    kind: string;
+    count: number;
+    tokens: number;
+    chars: number;
+    tools: Array<{
+      name: string;
+      kind: string;
+      group: string;
+      chars: number;
+      tokens: number;
+      descriptionPreview: string;
+      schemaChars: number;
+    }>;
+  }>;
+}
+
+export interface FileActivityItem {
+  path: string;
+  basename: string;
+  dir: string;
+  reads: number;
+  writes: number;
+  edits: number;
+  searches: number;
+  totalOps: number;
+  addedLines: number;
+  removedLines: number;
+  lastStepIndex: number;
+  events: Array<{
+    stepIndex: number;
+    turn: number;
+    toolName: string;
+    kind: 'read' | 'write' | 'edit' | 'search';
+    timestamp: string;
+    detail: string;
+    addedLines: number;
+    removedLines: number;
+  }>;
+}
+
+export interface CommandItem {
+  stepIndex: number;
+  plannerStepIndex: number;
+  turn: number;
+  timestamp: string;
+  commandLine: string;
+  summary: string;
+  program: string;
+  exitCode: number | null;
+  status: 'success' | 'failed' | 'background' | 'unknown';
+  durationMs: number | null;
+  outputPreview: string;
+  outputChars: number;
+}
+
+export interface SessionActivityData {
+  conversationId: string;
+  files: FileActivityItem[];
+  fileTotals: {
+    totalFiles: number;
+    reads: number;
+    writes: number;
+    edits: number;
+    searches: number;
+    addedLines: number;
+    removedLines: number;
+  };
+  commands: CommandItem[];
+  commandPrograms: Array<{ program: string; count: number }>;
+  commandTotals: {
+    total: number;
+    succeeded: number;
+    failed: number;
+    unknown: number;
+    totalDurationMs: number;
+  };
+}
+
+export interface FleetNode {
+  conversationId: string;
+  title: string;
+  agentName: string;
+  status: string;
+  treeDepth: number;
+  stepCount: number;
+  lastModifiedMs: number;
+  lastModel: string;
+  totalTokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  activeMs: number;
+  toolCallCount: number;
+  isCurrent: boolean;
+  children?: FleetNode[];
+}
+
+export interface SessionFleetData {
+  conversationId: string;
+  rootId: string;
+  memberCount: number;
+  totalTokens: number;
+  totalToolCalls: number;
+  root: FleetNode | null;
+  members: FleetNode[];
+  swarm: {
+    active: boolean;
+    members: Array<Record<string, unknown>>;
+    messages: Array<Record<string, unknown>>;
+    files: Array<{ name: string; sizeBytes: number }>;
+  };
+}
+
+export interface OverviewSessionCard {
+  conversationId: string;
+  title: string;
+  workspaceName: string;
+  workspacePath: string;
+  status: string;
+  lastModifiedMs: number;
+  lastModel: string;
+  modelDisplayName: string;
+  modelFamily: string;
+  modelColor: string;
+  turns: number;
+  steps: number;
+  calls: number;
+  toolCalls: number;
+  checkpoints: number;
+  errors: number;
+  subagentCount: number;
+  peakContext: number;
+  maxContextTokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cacheHitRate: number;
+  costUsd: number;
+  activeMs: number;
+}
+
+export interface OverviewData {
+  range: 'today' | '7d' | '30d' | 'all';
+  filters: {
+    date: string | null;
+    tool: string | null;
+    skill: string | null;
+    command: string | null;
+    workspace: string | null;
+    query: string | null;
+    sort: 'recent' | 'tokens' | 'peak';
+  };
+  syncStats: {
+    scanned: number;
+    reindexed: number;
+    skipped: number;
+    removed: number;
+    durationMs: number;
+  };
+  kpi: {
+    sessions: number;
+    turns: number;
+    calls: number;
+    toolCalls: number;
+    inputTokens: number;
+    cacheReadTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    cacheHitRate: number;
+    cacheSavedTokens: number;
+    activeMs: number;
+    costUsd: number;
+    checkpoints: number;
+    errors: number;
+  };
+  dailySeries: Array<{
+    date: string;
+    inputTokens: number;
+    cacheReadTokens: number;
+    outputTokens: number;
+    calls: number;
+    turns: number;
+    costUsd: number;
+  }>;
+  heatmap: Array<{ date: string; tokens: number; calls: number; turns: number }>;
+  models: Array<{
+    model: string;
+    displayName: string;
+    family: string;
+    symbol: string;
+    color: string;
+    calls: number;
+    inputTokens: number;
+    cacheReadTokens: number;
+    outputTokens: number;
+    costUsd: number;
+  }>;
+  topTools: Array<{ name: string; kind: string; server: string | null; count: number; sessions: number }>;
+  topSkills: Array<{ name: string; count: number; sessions: number }>;
+  topCommands: Array<{ name: string; count: number; sessions: number }>;
+  workspaces: Array<{ name: string; count: number }>;
+  sessions: OverviewSessionCard[];
+  totalMatchingSessions: number;
+}

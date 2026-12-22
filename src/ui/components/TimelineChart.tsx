@@ -1,0 +1,402 @@
+import { useMemo, useState } from 'preact/hooks';
+import { BAND_META, fmtMs, fmtSignedTokens, fmtTokens } from '../format';
+import type { TimelinePoint } from '../types';
+
+type Granularity = 'step' | 'turn';
+type ValueMode = 'total' | 'delta';
+type OverlayMetric = 'none' | 'ttft' | 'tps' | 'duration' | 'cache';
+
+interface TimelineChartProps {
+  timeline: TimelinePoint[];
+  selectedStepIndex: number | null;
+  onSelectStep: (stepIndex: number) => void;
+  onInspectInBrowser?: (stepIndex: number) => void;
+}
+
+function aggregateByTurn(points: TimelinePoint[]): TimelinePoint[] {
+  const byTurn = new Map<number, TimelinePoint>();
+  for (const p of points) {
+    const prev = byTurn.get(p.turn);
+    if (!prev) {
+      byTurn.set(p.turn, { ...p, toolCalls: [...p.toolCalls], milestones: [...p.milestones] });
+    } else {
+      // Take latest context total for the turn, sum delta/outputs/timings
+      byTurn.set(p.turn, {
+        ...p,
+        deltaContext: prev.deltaContext + p.deltaContext,
+        outputTokens: prev.outputTokens + p.outputTokens,
+        thinkingOutputTokens: prev.thinkingOutputTokens + p.thinkingOutputTokens,
+        responseOutputTokens: prev.responseOutputTokens + p.responseOutputTokens,
+        ttftMs: Math.max(prev.ttftMs, p.ttftMs),
+        streamingMs: prev.streamingMs + p.streamingMs,
+        totalModelMs: prev.totalModelMs + p.totalModelMs,
+        tps: p.tps || prev.tps,
+        toolCalls: [...prev.toolCalls, ...p.toolCalls],
+        milestones: [...prev.milestones, ...p.milestones],
+      });
+    }
+  }
+  return [...byTurn.values()];
+}
+
+export function TimelineChart({
+  timeline,
+  selectedStepIndex,
+  onSelectStep,
+  onInspectInBrowser,
+}: TimelineChartProps) {
+  const [granularity, setGranularity] = useState<Granularity>('step');
+  const [valueMode, setValueMode] = useState<ValueMode>('total');
+  const [overlay, setOverlay] = useState<OverlayMetric>('cache');
+  const [compactArea, setCompactArea] = useState<boolean>(timeline.length > 60);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [zoomRange, setZoomRange] = useState<[number, number] | null>(null);
+
+  const series = useMemo(
+    () => (granularity === 'turn' ? aggregateByTurn(timeline) : timeline),
+    [timeline, granularity],
+  );
+
+  const visibleSeries = useMemo(() => {
+    if (!zoomRange) return series;
+    const [s, e] = zoomRange;
+    return series.slice(Math.max(0, s), Math.min(series.length, e + 1));
+  }, [series, zoomRange]);
+
+  if (series.length === 0) {
+    return (
+      <section class="hp-card">
+        <h2>Context Timeline</h2>
+        <p class="hp-empty">No model calls recorded yet in this conversation.</p>
+      </section>
+    );
+  }
+
+  const activePoint =
+    (hoveredIdx !== null ? visibleSeries[hoveredIdx] : null) ||
+    visibleSeries.find((p) => p.stepIndex === selectedStepIndex) ||
+    visibleSeries[visibleSeries.length - 1];
+
+  const W = 760;
+  const H = 220;
+  const padL = 48;
+  const padR = overlay !== 'none' ? 46 : 14;
+  const padT = 22;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const n = visibleSeries.length;
+  const stepW = plotW / Math.max(1, n);
+  const barW = Math.max(3, Math.min(28, stepW * 0.72));
+
+  // Left Y scale
+  let maxVal = 1;
+  let minVal = 0;
+  if (valueMode === 'total') {
+    maxVal = Math.max(1000, ...visibleSeries.map((p) => p.contextTotal));
+  } else {
+    const maxPos = Math.max(1000, ...visibleSeries.map((p) => Math.max(0, p.deltaContext)));
+    const maxNeg = Math.max(0, ...visibleSeries.map((p) => Math.max(0, -p.deltaContext)));
+    maxVal = maxPos;
+    minVal = -maxNeg;
+  }
+  const spanY = Math.max(1, maxVal - minVal);
+  const yOf = (val: number) => padT + ((maxVal - val) / spanY) * plotH;
+  const zeroY = yOf(0);
+
+  // Right overlay scale
+  const overlayVal = (p: TimelinePoint) => {
+    if (overlay === 'ttft') return p.ttftMs;
+    if (overlay === 'tps') return p.tps;
+    if (overlay === 'duration') return p.totalModelMs;
+    if (overlay === 'cache') return p.cacheHitRate;
+    return 0;
+  };
+  const overlayMax =
+    overlay === 'cache'
+      ? 100
+      : Math.max(1, ...visibleSeries.map(overlayVal));
+  const overlayY = (v: number) => padT + (1 - Math.min(1, Math.max(0, v / overlayMax))) * plotH;
+
+  const overlayPath =
+    overlay !== 'none' && n > 1
+      ? visibleSeries
+          .map((p, idx) => {
+            const x = padL + idx * stepW + stepW / 2;
+            const y = overlayY(overlayVal(p));
+            return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+          })
+          .join(' ')
+      : '';
+
+  const areaPoints =
+    compactArea && valueMode === 'total' && n > 1
+      ? visibleSeries
+          .map((p, idx) => `${(padL + idx * stepW + stepW / 2).toFixed(1)},${yOf(p.contextTotal).toFixed(1)}`)
+          .join(' ')
+      : '';
+
+  const zoomWindow = () => {
+    if (series.length <= 20) return;
+    if (zoomRange) {
+      setZoomRange(null);
+    } else {
+      setZoomRange([Math.max(0, series.length - 25), series.length - 1]);
+    }
+  };
+
+  return (
+    <section class="hp-card">
+      <div class="hp-card-head hp-wrap">
+        <h2>Context Timeline ({visibleSeries.length}{zoomRange ? ` / ${series.length}` : ''} {granularity === 'step' ? 'calls' : 'turns'})</h2>
+        <div class="hp-toolbar-inline">
+          <div class="hp-seg-group">
+            <button type="button" class={`hp-seg-btn ${granularity === 'step' ? 'active' : ''}`} onClick={() => { setGranularity('step'); setZoomRange(null); }}>
+              Step
+            </button>
+            <button type="button" class={`hp-seg-btn ${granularity === 'turn' ? 'active' : ''}`} onClick={() => { setGranularity('turn'); setZoomRange(null); }}>
+              Turn
+            </button>
+          </div>
+          <div class="hp-seg-group">
+            <button type="button" class={`hp-seg-btn ${valueMode === 'total' ? 'active' : ''}`} onClick={() => setValueMode('total')}>
+              Total
+            </button>
+            <button type="button" class={`hp-seg-btn ${valueMode === 'delta' ? 'active' : ''}`} onClick={() => setValueMode('delta')}>
+              Delta
+            </button>
+          </div>
+          <select
+            class="hp-select"
+            aria-label="Overlay metric"
+            value={overlay}
+            onChange={(e) => setOverlay((e.target as HTMLSelectElement).value as OverlayMetric)}
+          >
+            <option value="cache">Line: Cache %</option>
+            <option value="ttft">Line: TTFT</option>
+            <option value="tps">Line: TPS</option>
+            <option value="duration">Line: Model Time</option>
+            <option value="none">Line: Off</option>
+          </select>
+          {valueMode === 'total' && series.length > 12 && (
+            <button
+              type="button"
+              class={`hp-mini-pill ${compactArea ? 'accent' : ''}`}
+              onClick={() => setCompactArea((v) => !v)}
+            >
+              {compactArea ? 'Bars' : 'Area'}
+            </button>
+          )}
+          {series.length > 20 && (
+            <button
+              type="button"
+              class={`hp-mini-pill ${zoomRange ? 'accent' : ''}`}
+              onClick={zoomWindow}
+            >
+              {zoomRange ? 'Reset Zoom' : 'Last 25'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div class="hp-chart-wrap">
+        <svg viewBox={`0 0 ${W} ${H}`} class="hp-svg-chart" role="img" aria-label="Context timeline chart">
+          {/* Horizontal grid lines */}
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+            const val = minVal + spanY * f;
+            const y = yOf(val);
+            return (
+              <g key={f}>
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--hp-border)" stroke-dasharray="2 3" />
+                <text x={padL - 6} y={y + 3.5} text-anchor="end" class="hp-axis-text">
+                  {fmtTokens(val)}
+                </text>
+              </g>
+            );
+          })}
+
+          {valueMode === 'delta' && (
+            <line x1={padL} y1={zeroY} x2={W - padR} y2={zeroY} stroke="var(--hp-fg-dim)" stroke-width="1" />
+          )}
+
+          {/* Right Y axis labels */}
+          {overlay !== 'none' &&
+            [0, 0.5, 1].map((f) => {
+              const v = overlayMax * f;
+              const y = overlayY(v);
+              const label =
+                overlay === 'cache'
+                  ? `${Math.round(v)}%`
+                  : overlay === 'tps'
+                    ? `${Math.round(v)}`
+                    : fmtMs(v);
+              return (
+                <text key={f} x={W - padR + 6} y={y + 3.5} text-anchor="start" class="hp-axis-text overlay">
+                  {label}
+                </text>
+              );
+            })}
+
+          {/* Compact area or stacked bars */}
+          {compactArea && valueMode === 'total' && n > 1 ? (
+            <g>
+              <polygon
+                points={`${(padL + stepW / 2).toFixed(1)},${zeroY.toFixed(1)} ${areaPoints} ${(padL + (n - 1) * stepW + stepW / 2).toFixed(1)},${zeroY.toFixed(1)}`}
+                fill="color-mix(in oklch, var(--hp-accent) 26%, transparent)"
+              />
+              <polyline
+                points={areaPoints}
+                fill="none"
+                stroke="var(--hp-accent)"
+                stroke-width="2"
+              />
+            </g>
+          ) : (
+            visibleSeries.map((p, idx) => {
+              const cx = padL + idx * stepW + stepW / 2;
+              const x = cx - barW / 2;
+              const isSelected = activePoint && p.stepIndex === activePoint.stepIndex;
+
+              if (valueMode === 'delta') {
+                const yTop = p.deltaContext >= 0 ? yOf(p.deltaContext) : zeroY;
+                const h = Math.max(2, Math.abs(yOf(p.deltaContext) - zeroY));
+                const fill = p.deltaContext >= 0 ? 'var(--prism-user)' : 'var(--prism-tool-io)';
+                return (
+                  <rect
+                    key={p.stepIndex}
+                    x={x}
+                    y={yTop}
+                    width={barW}
+                    height={h}
+                    rx={1.5}
+                    fill={fill}
+                    opacity={isSelected ? 1 : 0.82}
+                    stroke={isSelected ? 'var(--hp-fg)' : 'none'}
+                    stroke-width={isSelected ? 1.2 : 0}
+                  />
+                );
+              }
+
+              // Stacked six-band bar
+              let runningVal = 0;
+              return (
+                <g key={p.stepIndex} opacity={isSelected ? 1 : 0.86}>
+                  {BAND_META.map((band) => {
+                    const v = p.bands[band.key] || 0;
+                    if (v <= 0) return null;
+                    const y1 = yOf(runningVal + v);
+                    const y0 = yOf(runningVal);
+                    runningVal += v;
+                    const h = Math.max(0.5, y0 - y1);
+                    return (
+                      <rect key={band.key} x={x} y={y1} width={barW} height={h} fill={band.color} />
+                    );
+                  })}
+                  {isSelected && (
+                    <rect
+                      x={x - 1}
+                      y={yOf(p.contextTotal) - 1}
+                      width={barW + 2}
+                      height={Math.max(2, zeroY - yOf(p.contextTotal) + 2)}
+                      fill="none"
+                      stroke="var(--hp-fg)"
+                      stroke-width="1.2"
+                      rx="2"
+                    />
+                  )}
+                </g>
+              );
+            })
+          )}
+
+          {/* Overlay line */}
+          {overlayPath && (
+            <path d={overlayPath} fill="none" stroke="var(--hp-warn)" stroke-width="1.8" stroke-linecap="round" />
+          )}
+
+          {/* Milestones & invisible hit targets */}
+          {visibleSeries.map((p, idx) => {
+            const cx = padL + idx * stepW + stepW / 2;
+            const hasMilestone = p.milestones && p.milestones.length > 0;
+            const mKind = hasMilestone ? p.milestones[0].kind : null;
+            const flagColor =
+              mKind === 'checkpoint'
+                ? 'var(--prism-injected)'
+                : mKind === 'model'
+                  ? 'var(--prism-system)'
+                  : mKind === 'error'
+                    ? 'var(--hp-err)'
+                    : 'var(--hp-accent)';
+            const showTick = n <= 16 || idx === 0 || idx === n - 1 || idx % Math.ceil(n / 10) === 0;
+
+            return (
+              <g key={`hit-${p.stepIndex}`}>
+                {hasMilestone && (
+                  <circle cx={cx} cy={padT - 8} r={3.5} fill={flagColor}>
+                    <title>{p.milestones.map((m) => m.label).join(' · ')}</title>
+                  </circle>
+                )}
+                {showTick && (
+                  <text x={cx} y={H - 7} text-anchor="middle" class="hp-axis-text">
+                    {granularity === 'turn' ? `T${p.turn}` : `#${p.stepIndex}`}
+                  </text>
+                )}
+                <rect
+                  x={padL + idx * stepW}
+                  y={padT - 14}
+                  width={stepW}
+                  height={plotH + 18}
+                  fill="transparent"
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
+                  onClick={() => onSelectStep(p.stepIndex)}
+                />
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Bottom 3-line Step Summary */}
+      {activePoint && (
+        <div class="hp-step-summary">
+          <div class="hp-step-summary-head">
+            <span class="hp-mono">
+              Step #{activePoint.stepIndex} · Turn {activePoint.turn} · {activePoint.modelDisplayName}
+            </span>
+            <div class="hp-step-summary-meta">
+              {activePoint.ttftMs > 0 && <span>TTFT {fmtMs(activePoint.ttftMs)}</span>}
+              {activePoint.tps > 0 && <span>{activePoint.tps} tok/s</span>}
+              <span>Out {fmtTokens(activePoint.outputTokens)}</span>
+              {onInspectInBrowser && (
+                <button
+                  type="button"
+                  class="hp-mini-pill accent"
+                  onClick={() => onInspectInBrowser(activePoint.stepIndex)}
+                >
+                  Inspect up to #{activePoint.stepIndex} →
+                </button>
+              )}
+            </div>
+          </div>
+          <div class="hp-summary-row">
+            <span class="hp-sum-tag user">User</span>
+            <span class="hp-sum-text">{activePoint.summary.user}</span>
+          </div>
+          <div class="hp-summary-row">
+            <span class="hp-sum-tag in">In</span>
+            <span class="hp-sum-text hp-mono">
+              {fmtTokens(activePoint.contextTotal)} tok ({activePoint.cacheHitRate}% cached · Δ{fmtSignedTokens(activePoint.deltaContext)})
+            </span>
+          </div>
+          <div class="hp-summary-row">
+            <span class="hp-sum-tag resp">Response</span>
+            <span class="hp-sum-text">{activePoint.summary.response || '(thinking only)'}</span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

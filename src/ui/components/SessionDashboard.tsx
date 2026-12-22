@@ -1,0 +1,224 @@
+import type { ComponentChildren } from 'preact';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { fmtRelativeTime } from '../format';
+import type { PrismTransport } from '../transport-types';
+import type { SessionDetailData } from '../types';
+import { SessionStats } from './SessionStats';
+import { TimelineChart } from './TimelineChart';
+
+export type SessionTab = 'timeline' | 'browser' | 'audit' | 'files' | 'commands' | 'fleet';
+
+interface SessionDashboardProps {
+  transport: PrismTransport;
+  conversationId: string;
+  onBackToOverview?: () => void;
+  onSelectConversation?: (id: string) => void;
+  renderTabContent?: (args: {
+    tab: SessionTab;
+    conversationId: string;
+    selectedStepIndex: number | null;
+    onJumpBrowserStep: (stepIndex: number) => void;
+    onSelectConversation?: (id: string) => void;
+  }) => ComponentChildren;
+}
+
+const POLL_INTERVAL_MS = 2500;
+
+export function SessionDashboard({
+  transport,
+  conversationId,
+  onBackToOverview,
+  onSelectConversation,
+  renderTabContent,
+}: SessionDashboardProps) {
+  const [tab, setTab] = useState<SessionTab>('timeline');
+  const [detail, setDetail] = useState<SessionDetailData | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedStepIndex, setSelectedStepIndex] = useState<number | null>(null);
+  const [liveSync, setLiveSync] = useState<boolean>(true);
+  const etagRef = useRef<string | null>(null);
+
+  const loadDetail = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const res = await transport.invoke<SessionDetailData & { unchanged?: boolean; etag?: string }>(
+          'session.detail',
+          { conversationId },
+          silent && etagRef.current ? { ifNoneMatch: etagRef.current } : undefined,
+        );
+        if (res && res.unchanged) return;
+        if (res && typeof res.etag === 'string') {
+          etagRef.current = res.etag;
+        }
+        setDetail(res);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [transport, conversationId],
+  );
+
+  useEffect(() => {
+    etagRef.current = null;
+    setSelectedStepIndex(null);
+    void loadDetail({ silent: false });
+  }, [conversationId, loadDetail]);
+
+  // Visibility-aware lightweight ETag polling: ONLY active when panel is visible & session is running
+  useEffect(() => {
+    if (!liveSync || detail?.status !== 'running') return;
+
+    let timer: number | null = null;
+    const start = () => {
+      if (timer !== null || document.visibilityState !== 'visible') return;
+      timer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void loadDetail({ silent: true });
+        }
+      }, POLL_INTERVAL_MS);
+    };
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void loadDetail({ silent: true });
+        start();
+      } else {
+        stop();
+      }
+    };
+
+    start();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [liveSync, detail?.status, loadDetail]);
+
+  const handleInspectStep = (stepIdx: number) => {
+    setSelectedStepIndex(stepIdx);
+    setTab('browser');
+  };
+
+  const tabs: Array<{ id: SessionTab; label: string }> = [
+    { id: 'timeline', label: 'Cockpit & Timeline' },
+    { id: 'browser', label: 'Context Browser' },
+    { id: 'audit', label: 'Prompt Audit' },
+    { id: 'files', label: `Files${detail?.contextStats ? ` (${detail.contextStats.fileReads + detail.contextStats.fileWrites})` : ''}` },
+    { id: 'commands', label: `Commands${detail?.contextStats ? ` (${detail.contextStats.commandCount})` : ''}` },
+    { id: 'fleet', label: `Fleet${detail?.contextStats?.hasFamily ? ` (${detail.contextStats.subagentCount + 1})` : ''}` },
+  ];
+
+  return (
+    <div class="hp-session-view">
+      <div class="hp-session-bar">
+        <div class="hp-session-title-group">
+          {onBackToOverview && (
+            <button type="button" class="hp-btn" onClick={onBackToOverview}>
+              ← Overview
+            </button>
+          )}
+          <div class="hp-session-meta">
+            <div class="hp-session-name-row">
+              <span class={`hp-dot ${detail?.status === 'running' ? 'ok' : 'warn'}`} />
+              <h2 class="hp-session-title" title={detail?.title || conversationId}>
+                {detail?.title || conversationId.slice(0, 12)}
+              </h2>
+            </div>
+            <div class="hp-session-sub">
+              <span>{detail?.workspaceName || 'Workspace'}</span>
+              <span>·</span>
+              <span class="hp-mono">{conversationId.slice(0, 8)}</span>
+              {detail?.lastModifiedMs ? (
+                <>
+                  <span>·</span>
+                  <span>{fmtRelativeTime(detail.lastModifiedMs)}</span>
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        <div class="hp-actions">
+          {detail?.status === 'running' && (
+            <button
+              type="button"
+              class={`hp-mini-pill ${liveSync ? 'accent' : ''}`}
+              onClick={() => setLiveSync((v) => !v)}
+              title="Toggle 2.5s visibility-aware live refresh while running"
+            >
+              {liveSync ? '● Live' : 'Paused'}
+            </button>
+          )}
+          <button type="button" class="hp-btn" onClick={() => void loadDetail({ silent: false })} disabled={loading}>
+            {loading ? 'Loading...' : 'Refresh'}
+          </button>
+        </div>
+      </div>
+
+      <nav class="hp-tabs" role="tablist">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            type="button"
+            aria-selected={tab === t.id}
+            class={`hp-tab ${tab === t.id ? 'active' : ''}`}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      {error && <div class="hp-alert">Failed to load session: {error}</div>}
+
+      {!loading && detail && !detail.found && (
+        <section class="hp-card">
+          <h2>Session Not Indexed Yet</h2>
+          <p class="hp-empty">{detail.reason || 'No transcript found for this conversation ID.'}</p>
+        </section>
+      )}
+
+      {detail?.found && tab === 'timeline' && (
+        <div class="hp-stack">
+          <SessionStats data={detail} onJumpTab={(nextTab) => setTab(nextTab)} />
+          <TimelineChart
+            timeline={detail.timeline || []}
+            selectedStepIndex={selectedStepIndex}
+            onSelectStep={(idx) => setSelectedStepIndex(idx)}
+            onInspectInBrowser={handleInspectStep}
+          />
+        </div>
+      )}
+
+      {detail?.found && tab !== 'timeline' && (
+        renderTabContent ? (
+          renderTabContent({
+            tab,
+            conversationId,
+            selectedStepIndex,
+            onJumpBrowserStep: handleInspectStep,
+            onSelectConversation,
+          })
+        ) : (
+          <section class="hp-card">
+            <h2>{tabs.find((t) => t.id === tab)?.label}</h2>
+            <p class="hp-empty">View loading in upcoming phase...</p>
+          </section>
+        )
+      )}
+    </div>
+  );
+}

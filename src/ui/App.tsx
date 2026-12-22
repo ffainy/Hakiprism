@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
+import { OverviewDashboard } from './components/OverviewDashboard';
 import { SessionDashboard } from './components/SessionDashboard';
-import { fmtRelativeTime, fmtTokens } from './format';
 import type { PrismTransport, TransportState } from './transport-types';
-import type { OverviewData } from './types';
 
 interface PrismAppProps {
   transport: PrismTransport;
@@ -11,9 +10,6 @@ interface PrismAppProps {
 export function PrismApp({ transport }: PrismAppProps) {
   const [tState, setTState] = useState<TransportState>(() => transport.getState());
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
-  const [quickList, setQuickList] = useState<OverviewData | null>(null);
-  const [loadingList, setLoadingList] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = transport.subscribe((next) => {
@@ -27,30 +23,11 @@ export function PrismApp({ transport }: PrismAppProps) {
       setTState(connectedState);
       if (connectedState.conversationId) {
         setActiveConvId(connectedState.conversationId);
-      } else if (connectedState.connected) {
-        setLoadingList(true);
-        void transport
-          .invoke<OverviewData>('overview', { range: '30d' })
-          .then((res) => setQuickList(res))
-          .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-          .finally(() => setLoadingList(false));
       }
     });
 
     return unsub;
   }, [transport]);
-
-  const openSessionList = () => {
-    setActiveConvId(null);
-    if (!quickList && tState.connected) {
-      setLoadingList(true);
-      void transport
-        .invoke<OverviewData>('overview', { range: '30d' })
-        .then((res) => setQuickList(res))
-        .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-        .finally(() => setLoadingList(false));
-    }
-  };
 
   return (
     <div class="hp-shell">
@@ -72,7 +49,7 @@ export function PrismApp({ transport }: PrismAppProps) {
           <div>
             <h1 class="hp-title">Hakiprism</h1>
             <p class="hp-subtitle">
-              {tState.mode === 'mcp-global' ? 'Global Context Prism' : 'Active Session Cockpit'}
+              {activeConvId ? 'Session Diagnostics Cockpit' : 'Cross-Session Global Context Overview'}
             </p>
           </div>
         </div>
@@ -90,54 +67,25 @@ export function PrismApp({ transport }: PrismAppProps) {
         </div>
       </header>
 
-      {(tState.error || error) && <div class="hp-alert">Error: {tState.error || error}</div>}
+      {tState.error && <div class="hp-alert">Transport error: {tState.error}</div>}
 
-      {activeConvId ? (
-        <SessionDashboard
-          transport={transport}
-          conversationId={activeConvId}
-          onBackToOverview={openSessionList}
-          onSelectConversation={(id) => setActiveConvId(id)}
-        />
+      {tState.connected ? (
+        activeConvId ? (
+          <SessionDashboard
+            transport={transport}
+            conversationId={activeConvId}
+            onBackToOverview={() => setActiveConvId(null)}
+            onSelectConversation={(id) => setActiveConvId(id)}
+          />
+        ) : (
+          <OverviewDashboard
+            transport={transport}
+            onSelectSession={(id) => setActiveConvId(id)}
+          />
+        )
       ) : (
         <section class="hp-card">
-          <div class="hp-card-head">
-            <h2>Recent Conversations ({quickList?.sessions.length ?? 0})</h2>
-            <button type="button" class="hp-btn" onClick={() => {
-              setLoadingList(true);
-              void transport
-                .invoke<OverviewData>('overview', { range: '30d' })
-                .then((res) => setQuickList(res))
-                .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-                .finally(() => setLoadingList(false));
-            }} disabled={loadingList}>
-              {loadingList ? 'Scanning...' : 'Refresh'}
-            </button>
-          </div>
-          {loadingList && !quickList && <p class="hp-empty">Indexing conversations...</p>}
-          {quickList && (
-            <div class="hp-session-list">
-              {quickList.sessions.slice(0, 30).map((s) => (
-                <button
-                  key={s.conversationId}
-                  type="button"
-                  class="hp-session-row"
-                  onClick={() => setActiveConvId(s.conversationId)}
-                >
-                  <div class="hp-session-row-main">
-                    <span class="hp-session-row-title">{s.title}</span>
-                    <span class="hp-session-row-meta">
-                      {s.workspaceName} · {s.modelDisplayName} · {fmtRelativeTime(s.lastModifiedMs)}
-                    </span>
-                  </div>
-                  <div class="hp-session-row-stats hp-mono">
-                    <span>{fmtTokens(s.totalTokens)} tok</span>
-                    <span class="hp-dim">Peak {fmtTokens(s.peakContext)}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
+          <p class="hp-empty">Connecting to Antigravity host...</p>
         </section>
       )}
     </div>

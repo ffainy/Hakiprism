@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { extractActivity } from '../src/core/activity.mjs';
 import { HakiprismIndexStore } from '../src/core/index-db.mjs';
-import { fetchGeneratorMetadataFromList, parseGoDurationMs } from '../src/core/ls-client.mjs';
+import {
+  callLsRpc,
+  fetchGeneratorMetadata,
+  fetchGeneratorMetadataFromList,
+  getLsClientDiagnostics,
+  parseGoDurationMs,
+  resetLsClientState,
+} from '../src/core/ls-client.mjs';
 import {
   classifyModel,
   estimateCostUsd,
@@ -544,6 +552,102 @@ test('parallel tool wall-clock union, exact cross-day buckets, and rewind/LS ded
     if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
     else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
     rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('LS client sends includeMessages=false, respects AbortSignal, byte cap, and 403/backoff isolation', async () => {
+  const received = [];
+  const srv = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      received.push({ url: req.url, headers: req.headers, body: bodyStr ? JSON.parse(bodyStr) : null });
+      if (req.url?.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            generatorMetadata: [
+              {
+                stepIndices: [1],
+                chatModel: {
+                  responseModel: 'gemini-4-neon-high',
+                  usage: { inputTokens: 100, outputTokens: 20 },
+                },
+              },
+            ],
+          }),
+        );
+      } else if (req.url?.endsWith('/RestrictedMethod')) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      } else if (req.url?.endsWith('/OversizedMethod')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ big: 'x'.repeat(4096) }));
+      } else if (req.url?.endsWith('/SlowMethod')) {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('{}');
+          }
+        }, 500);
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const prevCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  try {
+    process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${port}`;
+    process.env.ANTIGRAVITY_CSRF_TOKEN = 'test-csrf-token';
+    resetLsClientState();
+
+    // 1. includeMessages: false + Connect-Protocol-Version header
+    const meta = await fetchGeneratorMetadata('conv-123');
+    assert.equal(meta?.calls.length, 1);
+    assert.equal(received[0].body.includeMessages, false);
+    assert.equal(received[0].headers['connect-protocol-version'], '1');
+    assert.equal(received[0].headers['x-codeium-csrf-token'], 'test-csrf-token');
+
+    // 2. Method-level 403 must NOT trigger endpoint backoff
+    const restricted = await callLsRpc('RestrictedMethod', {});
+    assert.equal(restricted, null);
+    const diag = getLsClientDiagnostics();
+    assert.equal(diag.inBackoff, false);
+    assert.ok(diag.restrictedMethods.includes('RestrictedMethod'));
+
+    // 3. Response byte cap enforces hard limit cleanly
+    const oversized = await callLsRpc('OversizedMethod', {}, { maxBytes: 256 });
+    assert.equal(oversized, null);
+
+    // 4. AbortSignal cancels promptly without triggering backoff
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 30);
+    const aborted = await callLsRpc('SlowMethod', {}, { signal: ac.signal });
+    assert.equal(aborted, null);
+    assert.equal(getLsClientDiagnostics().inBackoff, false);
+
+    // 5. Endpoint connection refused triggers backoff
+    await new Promise((r) => srv.close(r));
+    const afterClose = await fetchGeneratorMetadata('conv-123');
+    assert.equal(afterClose, null);
+    assert.equal(getLsClientDiagnostics().inBackoff, true);
+  } finally {
+    resetLsClientState();
+    try {
+      srv.close();
+    } catch {
+      // already closed
+    }
+    if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+    if (prevCsrf === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+    else process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
   }
 });
 

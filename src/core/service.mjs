@@ -446,7 +446,7 @@ export function unionDurationMs(intervals) {
 
 async function buildSessionDetail(
   conversationId,
-  { store = sharedIndexStore, skipLs = false, lsMetaOverride = null } = {},
+  { store = sharedIndexStore, skipLs = false, lsMetaOverride = null, signal = null } = {},
 ) {
   const safeId = sanitizeConversationId(conversationId);
   if (!safeId) {
@@ -468,7 +468,11 @@ async function buildSessionDetail(
   }
 
   const [lsMeta, promptAudit] = await Promise.all([
-    lsMetaOverride ? Promise.resolve(lsMetaOverride) : skipLs ? Promise.resolve(null) : fetchGeneratorMetadata(safeId),
+    lsMetaOverride
+      ? Promise.resolve(lsMetaOverride)
+      : skipLs
+        ? Promise.resolve(null)
+        : fetchGeneratorMetadata(safeId, { signal }),
     Promise.resolve(readLatestPromptAudit(safeId)),
   ]);
 
@@ -1165,6 +1169,7 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         store,
         skipLs: Boolean(params.skipLs),
         lsMetaOverride: context.lsMetaOverride || null,
+        signal: context.signal || null,
       });
 
     case 'session.steps':

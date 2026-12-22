@@ -4,13 +4,74 @@
  * Always fails soft (returns null) when LS is unavailable or outside host env.
  */
 
-const DEFAULT_TIMEOUT_MS = 3500;
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+
+const SERVICE_PREFIX = '/exa.language_server_pb.LanguageServerService/';
+const DEFAULT_SOCKET_TIMEOUT_MS = 12_000;
+const DEFAULT_WALL_TIMEOUT_MS = 30_000;
+const LARGE_STREAM_SOCKET_TIMEOUT_MS = 60_000;
+const LARGE_STREAM_WALL_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+const ENDPOINT_BACKOFF_BASE_MS = 3_000;
+const ENDPOINT_BACKOFF_MAX_MS = 30_000;
+const RESTRICTED_METHOD_COOLDOWN_MS = 60_000;
+
+const LS_STATE = {
+  endpointKey: '',
+  failures: 0,
+  retryAt: 0,
+  restrictedUntil: new Map(),
+};
+
+export function resetLsClientState() {
+  LS_STATE.endpointKey = '';
+  LS_STATE.failures = 0;
+  LS_STATE.retryAt = 0;
+  LS_STATE.restrictedUntil.clear();
+}
+
+export function getLsClientDiagnostics() {
+  return {
+    endpointKey: LS_STATE.endpointKey,
+    failures: LS_STATE.failures,
+    retryAt: LS_STATE.retryAt,
+    inBackoff: Date.now() < LS_STATE.retryAt,
+    restrictedMethods: [...LS_STATE.restrictedUntil.entries()]
+      .filter(([, until]) => until > Date.now())
+      .map(([m]) => m),
+  };
+}
 
 export function getLsEndpointConfig() {
   const addr = (process.env.ANTIGRAVITY_LS_ADDRESS || '127.0.0.1:5387').trim();
   const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
   const baseUrl = /^https?:\/\//i.test(addr) ? addr.replace(/\/+$/, '') : `http://${addr}`;
   return { baseUrl, csrf };
+}
+
+function syncEndpointScope(baseUrl, csrf) {
+  const key = `${baseUrl}|${csrf ? csrf.length : 0}`;
+  if (LS_STATE.endpointKey !== key) {
+    LS_STATE.endpointKey = key;
+    LS_STATE.failures = 0;
+    LS_STATE.retryAt = 0;
+    LS_STATE.restrictedUntil.clear();
+  }
+}
+
+function noteEndpointLost() {
+  LS_STATE.failures += 1;
+  const delay = Math.min(
+    ENDPOINT_BACKOFF_MAX_MS,
+    ENDPOINT_BACKOFF_BASE_MS * 2 ** Math.min(4, LS_STATE.failures - 1),
+  );
+  LS_STATE.retryAt = Date.now() + delay;
+}
+
+function noteEndpointHealthy() {
+  LS_STATE.failures = 0;
+  LS_STATE.retryAt = 0;
 }
 
 export function parseGoDurationMs(raw) {
@@ -29,30 +90,6 @@ export function parseGoDurationMs(raw) {
   return 0;
 }
 
-async function callLsRpc(method, body, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  const { baseUrl, csrf } = getLsEndpointConfig();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (csrf) headers['x-codeium-csrf-token'] = csrf;
-
-    const res = await fetch(`${baseUrl}/exa.language_server_pb.LanguageServerService/${method}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function parseTokenCount(value) {
   if (typeof value === 'number') {
     return Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -62,6 +99,184 @@ export function parseTokenCount(value) {
     return Number.isSafeInteger(n) && n >= 0 ? n : null;
   }
   return null;
+}
+
+/**
+ * Low-level Connect Unary JSON RPC caller with tiered timeouts, byte ceiling,
+ * endpoint backoff, per-method 403 restriction isolation, and AbortSignal support.
+ */
+export async function callLsRpc(
+  method,
+  body,
+  {
+    largeStream = false,
+    timeoutMs = null,
+    wallTimeoutMs = null,
+    maxBytes = DEFAULT_MAX_RESPONSE_BYTES,
+    signal = null,
+    bypassBackoff = false,
+    isolateHttpErrors = false,
+  } = {},
+) {
+  if (signal?.aborted) return null;
+  const { baseUrl, csrf } = getLsEndpointConfig();
+  syncEndpointScope(baseUrl, csrf);
+
+  const now = Date.now();
+  if (!bypassBackoff && now < LS_STATE.retryAt) return null;
+  const restrictedUntil = LS_STATE.restrictedUntil.get(method) || 0;
+  if (!bypassBackoff && now < restrictedUntil) return null;
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(`${baseUrl}${SERVICE_PREFIX}${method}`);
+  } catch {
+    return null;
+  }
+
+  const socketTimeout =
+    timeoutMs ?? (largeStream ? LARGE_STREAM_SOCKET_TIMEOUT_MS : DEFAULT_SOCKET_TIMEOUT_MS);
+  const wallTimeout =
+    wallTimeoutMs ?? (largeStream ? LARGE_STREAM_WALL_TIMEOUT_MS : DEFAULT_WALL_TIMEOUT_MS);
+  const payload = Buffer.from(JSON.stringify(body ?? {}), 'utf8');
+  const requester = parsedUrl.protocol === 'https:' ? httpsRequest : httpRequest;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let aborted = false;
+    let resRef = null;
+    let reqRef = null;
+    let deadlineTimer = null;
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+
+    const destroyAll = (err) => {
+      try {
+        resRef?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        reqRef?.destroy(err);
+      } catch {
+        // ignore
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      destroyAll(new Error('Aborted'));
+      finish(null);
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        finish(null);
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const headers = {
+      'Content-Type': 'application/json',
+      'Connect-Protocol-Version': '1',
+      'Content-Length': payload.length,
+    };
+    if (csrf) headers['x-codeium-csrf-token'] = csrf;
+
+    reqRef = requester(
+      {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: 'POST',
+        agent: largeStream ? false : undefined,
+        headers,
+      },
+      (res) => {
+        resRef = res;
+        if (settled) {
+          res.destroy();
+          return;
+        }
+        const status = res.statusCode || 0;
+        if (status !== 200) {
+          res.resume();
+          if (!aborted) {
+            if (status === 401 && !isolateHttpErrors) {
+              noteEndpointLost();
+            } else if (status === 403) {
+              // Isolate method-level 403 without invalidating the whole LS endpoint
+              LS_STATE.restrictedUntil.set(method, Date.now() + RESTRICTED_METHOD_COOLDOWN_MS);
+            }
+          }
+          finish(null);
+          return;
+        }
+
+        const chunks = [];
+        let totalBytes = 0;
+
+        res.on('data', (chunk) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            destroyAll(new Error('LS response exceeded byte budget'));
+            finish(null);
+            return;
+          }
+          chunks.push(buf);
+        });
+
+        res.on('error', () => {
+          if (!aborted && !isolateHttpErrors) noteEndpointLost();
+          finish(null);
+        });
+
+        res.on('end', () => {
+          if (settled) return;
+          try {
+            const text = Buffer.concat(chunks, totalBytes).toString('utf8');
+            const parsed = JSON.parse(text);
+            noteEndpointHealthy();
+            finish(parsed);
+          } catch {
+            finish(null);
+          }
+        });
+      },
+    );
+
+    reqRef.on('error', (err) => {
+      if (!aborted && !isolateHttpErrors) {
+        const code = err?.code || '';
+        if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ENOTCONN', 'ETIMEDOUT'].includes(code)) {
+          noteEndpointLost();
+        }
+      }
+      finish(null);
+    });
+
+    reqRef.setTimeout(socketTimeout, () => {
+      destroyAll(new Error('LS socket timeout'));
+      finish(null);
+    });
+
+    deadlineTimer = setTimeout(() => {
+      destroyAll(new Error('LS wall deadline exceeded'));
+      finish(null);
+    }, wallTimeout);
+    deadlineTimer.unref?.();
+
+    reqRef.end(payload);
+  });
 }
 
 export function fetchGeneratorMetadataFromList(list) {
@@ -111,8 +326,18 @@ export function fetchGeneratorMetadataFromList(list) {
     }
 
     const rawInput = parseTokenCount(usage.inputTokens);
-    const rawCacheRead = usage.cacheReadTokens === undefined ? (rawInput !== null ? 0 : null) : parseTokenCount(usage.cacheReadTokens);
-    const rawCacheWrite = usage.cacheWriteTokens === undefined ? (rawInput !== null ? 0 : null) : parseTokenCount(usage.cacheWriteTokens);
+    const rawCacheRead =
+      usage.cacheReadTokens === undefined
+        ? rawInput !== null
+          ? 0
+          : null
+        : parseTokenCount(usage.cacheReadTokens);
+    const rawCacheWrite =
+      usage.cacheWriteTokens === undefined
+        ? rawInput !== null
+          ? 0
+          : null
+        : parseTokenCount(usage.cacheWriteTokens);
     const rawOutput = parseTokenCount(usage.outputTokens);
     const rawThinking = parseTokenCount(usage.thinkingOutputTokens);
     const rawResponse = parseTokenCount(usage.responseOutputTokens);
@@ -227,11 +452,16 @@ export function fetchGeneratorMetadataFromList(list) {
   return { calls, byStepIndex };
 }
 
-export async function fetchGeneratorMetadata(conversationId) {
+export async function fetchGeneratorMetadata(conversationId, { signal = null } = {}) {
   if (!conversationId) return null;
-  const json = await callLsRpc('GetCascadeTrajectoryGeneratorMetadata', {
-    cascadeId: conversationId,
-  });
+  const json = await callLsRpc(
+    'GetCascadeTrajectoryGeneratorMetadata',
+    {
+      cascadeId: conversationId,
+      includeMessages: false,
+    },
+    { largeStream: true, signal },
+  );
   const list = Array.isArray(json?.generatorMetadata) ? json.generatorMetadata : null;
   if (!list) return null;
   return fetchGeneratorMetadataFromList(list);

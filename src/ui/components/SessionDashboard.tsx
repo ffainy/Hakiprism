@@ -43,35 +43,44 @@ export function SessionDashboard({
   const [selectedStepIndex, setSelectedStepIndex] = useState<number | null>(null);
   const [liveSync, setLiveSync] = useState<boolean>(true);
   const etagRef = useRef<string | null>(null);
+  const requestEpochRef = useRef<number>(0);
 
   const loadDetail = useCallback(
     async ({ silent = false } = {}) => {
+      const epoch = ++requestEpochRef.current;
+      const targetId = conversationId;
       if (!silent) setLoading(true);
       setError(null);
       try {
         const res = await transport.invoke<SessionDetailData & { unchanged?: boolean; etag?: string }>(
           'session.detail',
-          { conversationId },
+          { conversationId: targetId },
           silent && etagRef.current ? { ifNoneMatch: etagRef.current } : undefined,
         );
+        if (epoch !== requestEpochRef.current) return;
         if (res && res.unchanged) return;
         if (res && typeof res.etag === 'string') {
           etagRef.current = res.etag;
         }
         setDetail(res);
       } catch (err) {
+        if (epoch !== requestEpochRef.current) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (!silent) setLoading(false);
+        if (epoch === requestEpochRef.current && !silent) setLoading(false);
       }
     },
     [transport, conversationId],
   );
 
   useEffect(() => {
+    requestEpochRef.current += 1;
     etagRef.current = null;
     setSelectedStepIndex(null);
     void loadDetail({ silent: false });
+    return () => {
+      requestEpochRef.current += 1;
+    };
   }, [conversationId, loadDetail]);
 
   // Visibility-aware lightweight ETag polling: ONLY active when panel is visible & session is running

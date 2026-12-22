@@ -1,0 +1,19 @@
+{
+  "name": "hakiprism",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Native, zero-CDP context prism and diagnostics plugin for Antigravity.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "validate": "agy plugin validate --strict ."
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "esbuild": "^0.25.0",
+    "preact": "^10.26.0",
+    "typescript": "^5.8.0"
+  }
+}

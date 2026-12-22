@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "prism": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/mcp-server.mjs"],
+      "env": {
+        "HAKIPRISM_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171b2e"/>
+      <stop offset="100%" stop-color="#101815"/>
+    </linearGradient>
+    <linearGradient id="prismFace" x1="64" y1="24" x2="64" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b7dff" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#58b8ff" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#57b885" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="prismStroke" x1="30" y1="98" x2="98" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#57b885"/>
+      <stop offset="50%" stop-color="#69b7ff"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="starGrad" x1="86" y1="22" x2="106" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c4b5fd"/>
+      <stop offset="100%" stop-color="#67e8f9"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="108" height="108" rx="26" fill="url(#bg)" stroke="url(#prismStroke)" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- Incoming beam -->
+  <line x1="18" y1="74" x2="47" y2="62" stroke="#e2e8f0" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.9"/>
+  <!-- Dispersed spectrum rays -->
+  <line x1="77" y1="58" x2="109" y2="50" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
+  <line x1="80" y1="64" x2="110" y2="64" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"/>
+  <line x1="82" y1="70" x2="109" y2="78" stroke="#57b885" stroke-width="3" stroke-linecap="round"/>
+  <line x1="84" y1="76" x2="106" y2="91" stroke="#f5b971" stroke-width="3" stroke-linecap="round"/>
+  <!-- Prism crystal -->
+  <polygon points="62,27 94,95 30,95" fill="url(#prismFace)" stroke="url(#prismStroke)" stroke-width="3.5" stroke-linejoin="round"/>
+  <line x1="62" y1="27" x2="54" y2="95" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
+  <!-- Haki* four-point star accent -->
+  <path d="M96 22 L99 30 L107 33 L99 36 L96 44 L93 36 L85 33 L93 30 Z" fill="url(#starGrad)"/>
+</svg>

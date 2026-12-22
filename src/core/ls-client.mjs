@@ -821,6 +821,119 @@ export async function fetchTokenBase({ timeoutMs = 3_000, maxBytes = 2 * 1024 * 
   return normalizeTokenBaseDrilldown(json);
 }
 
+/**
+ * Normalizes `RetrieveUserQuotaSummary` response into distinct quota groups
+ * (keeping dedicated Argon weekly buckets isolated from regular Gemini weekly).
+ */
+export function normalizeQuotaSummary(response, now = Date.now()) {
+  const isObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+  const asText = (v) => (typeof v === 'string' ? v : '');
+  const root = isObj(response?.response) ? response.response : isObj(response) ? response : null;
+  if (!root) return null;
+
+  const bucketFamily = (bucket) => asText(bucket?.bucketId).replace(/-(5h|weekly)$/, '');
+  const cadence = (bucket) => {
+    if (Object.hasOwn(bucket, 'window')) {
+      return ['5h', 'weekly'].includes(bucket.window) ? bucket.window : null;
+    }
+    return asText(bucket?.bucketId).match(/-(5h|weekly)$/)?.[1] || null;
+  };
+  const remainingField = (bucket, field) =>
+    Object.hasOwn(bucket, field) ? bucket[field] : isObj(bucket.remaining) ? bucket.remaining[field] : undefined;
+  const parseFraction = (val) => {
+    if (
+      typeof val !== 'number' &&
+      !(typeof val === 'string' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(val.trim()))
+    ) {
+      return null;
+    }
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
+  };
+
+  let rawGroups = Array.isArray(root.groups) ? root.groups.filter(isObj) : [];
+  if (rawGroups.length === 0 && Array.isArray(root.buckets)) {
+    const families = new Map();
+    for (const [idx, bucket] of root.buckets.entries()) {
+      if (!isObj(bucket)) continue;
+      const key = bucketFamily(bucket) || `group-${idx}`;
+      if (!families.has(key)) {
+        families.set(key, { displayName: asText(bucket.displayName) || key, description: '', buckets: [] });
+      }
+      families.get(key).buckets.push(bucket);
+    }
+    rawGroups = [...families.values()];
+  }
+
+  if (rawGroups.length === 0) return null;
+
+  const groups = rawGroups.map((group, index) => {
+    const buckets = Array.isArray(group.buckets) ? group.buckets.filter(isObj) : [];
+    const id = buckets.map(bucketFamily).find(Boolean) || `group-${index}`;
+    const windows = Object.fromEntries(
+      ['5h', 'weekly'].map((win) => {
+        const bucket = buckets.find((b) => cadence(b) === win);
+        if (!bucket) return [win, { available: false, reason: 'Window not returned by host' }];
+        const remaining = parseFraction(remainingField(bucket, 'remainingFraction'));
+        const resetMs =
+          typeof bucket.resetTime === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(bucket.resetTime)
+            ? Date.parse(bucket.resetTime)
+            : NaN;
+        return [
+          win,
+          {
+            available: true,
+            id: asText(bucket.bucketId),
+            remaining,
+            amount: parseTokenCount(remainingField(bucket, 'remainingAmount')),
+            resetAt: Number.isFinite(resetMs) ? new Date(resetMs).toISOString() : null,
+            expired: Number.isFinite(resetMs) && resetMs <= now,
+            disabled: bucket.disabled === true,
+            description: asText(bucket.description),
+          },
+        ];
+      }),
+    );
+
+    return {
+      id,
+      name: asText(group.displayName) || `Quota Group ${index + 1}`,
+      description: asText(group.description),
+      windows,
+    };
+  });
+
+  return {
+    available: true,
+    source: 'RetrieveUserQuotaSummary',
+    fetchedAt: new Date(now).toISOString(),
+    groups,
+  };
+}
+
+/**
+ * Fetches account-level 5h & weekly quota summaries via `RetrieveUserQuotaSummary`.
+ * Fails soft (returns null) without invalidating the active LS endpoint.
+ */
+export async function fetchUserQuotaSummary({
+  forceRefresh = false,
+  timeoutMs = 5_000,
+  signal = null,
+} = {}) {
+  const json = await callLsRpc(
+    'RetrieveUserQuotaSummary',
+    { request: {}, forceRefresh: Boolean(forceRefresh) },
+    {
+      timeoutMs,
+      wallTimeoutMs: timeoutMs + 1_500,
+      signal,
+      isolateHttpErrors: true,
+    },
+  );
+  if (!json) return null;
+  return normalizeQuotaSummary(json);
+}
+
 export async function fetchGeneratorMetadata(conversationId, { signal = null } = {}) {
   if (!conversationId) return null;
   const json = await callLsRpc(

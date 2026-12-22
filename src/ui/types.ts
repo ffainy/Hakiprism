@@ -445,3 +445,48 @@ export interface OverviewData {
   sessions: OverviewSessionCard[];
   totalMatchingSessions: number;
 }
+
+export interface QuotaWindowCalibration {
+  calibrated: boolean;
+  bouncePending?: boolean;
+  estimatedFullUsd: number | null;
+  estimatedFullTokens: number | null;
+  remainingUsd: number | null;
+  remainingTokens: number | null;
+  space: 'usd' | 'tokens' | null;
+  burnRatePctPerHour: number | null;
+  etaDepletionMs: number | null;
+  etaDepletionAt: string | null;
+  depletesBeforeReset: boolean;
+}
+
+export interface QuotaWindowInfo {
+  available: boolean;
+  reason?: string;
+  id?: string;
+  remaining?: number | null;
+  amount?: number | null;
+  resetAt?: string | null;
+  expired?: boolean;
+  disabled?: boolean;
+  description?: string;
+  calibration?: QuotaWindowCalibration;
+}
+
+export interface QuotaGroupData {
+  id: string;
+  name: string;
+  description?: string;
+  family?: string;
+  windows: {
+    '5h'?: QuotaWindowInfo;
+    weekly?: QuotaWindowInfo;
+  };
+}
+
+export interface QuotaSummaryData {
+  available: boolean;
+  source?: string;
+  fetchedAt?: string;
+  groups: QuotaGroupData[];
+}

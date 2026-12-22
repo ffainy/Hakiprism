@@ -1,0 +1,527 @@
+/**
+ * Hybrid quota full-capacity calibration + Burn Rate & ETA estimator backed by SQLite.
+ *
+ * Absorbs:
+ * 1. USD cost-space primary calibration (Δcost / ΔusedFraction) when priced coverage >= 95%,
+ *    with seamless token-space fallback.
+ * 2. Active-cycle monotonic sampling + Theil-Sen median slope (immune to pre-monitoring offset).
+ * 3. Cross-cycle Empirical Bayes shrinkage + two-stage regime-shift confirmation.
+ * 4. Mid-cycle 3% bounce two-step debounce to filter transient API glitches.
+ *
+ * Extends upstream with:
+ * - Native SQLite persistence in hakiprism-index.db (no manual JSON lock files).
+ * - Timestamped Burn Rate (%/hour) and Depletion ETA vs resetTime warning.
+ */
+
+const MAX_SAMPLES = 40;
+const SHIFT_HIGH = 1.45;
+const SHIFT_LOW = 0.68;
+const RESET_SHIFT_MS = 2 * 60_000;
+const MID_CYCLE_BOUNCE_DELTA = 0.03;
+const MID_CYCLE_REVERT_TOLERANCE = 0.01;
+const SAMPLE_MIN_STEP = 0.005;
+const COST_MIN_PRICED_COVERAGE = 0.95;
+
+const WINDOW_CFG = {
+  weekly: {
+    coldMinUsed: 0.02,
+    coldMinReqs: 5,
+    soloMinUsed: 0.05,
+    warmMinUsed: 0.01,
+    priorShrinkU0: 0.025,
+    slopeMinSpan: 0.02,
+    slopeMinPairDu: 0.01,
+    shiftMinUsed: 0.03,
+    shiftMinReqs: 8,
+    priorUpdateMinUsed: 0.08,
+    priorUpdateMinReqs: 10,
+  },
+  '5h': {
+    coldMinUsed: 0.03,
+    coldMinReqs: 5,
+    soloMinUsed: 0.05,
+    warmMinUsed: 0.015,
+    priorShrinkU0: 0.04,
+    slopeMinSpan: 0.03,
+    slopeMinPairDu: 0.01,
+    shiftMinUsed: 0.05,
+    shiftMinReqs: 8,
+    priorUpdateMinUsed: 0.1,
+    priorUpdateMinReqs: 10,
+  },
+};
+
+function cfgFor(windowKind) {
+  return WINDOW_CFG[windowKind] || WINDOW_CFG['5h'];
+}
+
+function finitePos(n) {
+  return typeof n === 'number' && Number.isFinite(n) && n > 0;
+}
+
+function roundUsd(n) {
+  return Math.round(n * 1_000_000) / 1_000_000;
+}
+
+function calcMedian(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function thinSamples(samples, limit = MAX_SAMPLES) {
+  if (samples.length <= limit) return samples;
+  const out = [samples[0]];
+  const inner = limit - 2;
+  const lastIdx = samples.length - 1;
+  for (let i = 1; i <= inner; i += 1) {
+    const idx = Math.round((i * lastIdx) / (inner + 1));
+    const item = samples[idx];
+    if (item && item !== out[out.length - 1]) out.push(item);
+  }
+  out.push(samples[lastIdx]);
+  return out;
+}
+
+/**
+ * Computes the Theil-Sen median pairwise slope (dv / du) across monotonic samples.
+ */
+export function computeTheilSenSlope(samples, livePoint, cfg, valueKey = 't') {
+  const pts = [];
+  if (Array.isArray(samples)) {
+    for (const s of samples) {
+      if (s && finitePos(s.u) && finitePos(s[valueKey])) pts.push(s);
+    }
+  }
+  if (livePoint && finitePos(livePoint.u) && finitePos(livePoint[valueKey])) {
+    const last = pts[pts.length - 1];
+    if (!last || livePoint.u > last.u + 1e-6) pts.push(livePoint);
+  }
+  if (pts.length < 3) return null;
+  const spanU = pts[pts.length - 1].u - pts[0].u;
+  if (spanU < cfg.slopeMinSpan) return null;
+  const slopes = [];
+  for (let i = 0; i < pts.length; i += 1) {
+    for (let j = i + 1; j < pts.length; j += 1) {
+      const du = pts[j].u - pts[i].u;
+      const dv = pts[j][valueKey] - pts[i][valueKey];
+      if (du >= cfg.slopeMinPairDu && dv > 0) slopes.push(dv / du);
+    }
+  }
+  return slopes.length >= 2 ? calcMedian(slopes) : null;
+}
+
+/**
+ * Computes recent quota burn rate (percentage points per hour) and projected
+ * depletion ETA from timestamped active-cycle samples.
+ */
+export function computeBurnRateAndEta(samples, livePoint, remainingFraction, resetAtIso, nowMs = Date.now()) {
+  const pts = [];
+  if (Array.isArray(samples)) {
+    for (const s of samples) {
+      if (s && finitePos(s.ts) && Number.isFinite(s.u)) pts.push(s);
+    }
+  }
+  if (livePoint && finitePos(livePoint.ts) && Number.isFinite(livePoint.u)) {
+    const last = pts[pts.length - 1];
+    if (!last || livePoint.ts > last.ts) pts.push(livePoint);
+  }
+  if (pts.length < 2) {
+    return { burnRatePctPerHour: null, etaDepletionMs: null, etaDepletionAt: null, depletesBeforeReset: false };
+  }
+
+  const end = pts[pts.length - 1];
+  // Prefer a recent span (at least 60s and >= 0.5% delta) up to the start of the cycle
+  let anchor = pts[0];
+  for (let i = pts.length - 2; i >= 0; i -= 1) {
+    const dt = end.ts - pts[i].ts;
+    const du = end.u - pts[i].u;
+    if (dt >= 60_000 && du >= 0.005) {
+      anchor = pts[i];
+      if (dt >= 30 * 60_000) break;
+    }
+  }
+
+  const dtMs = end.ts - anchor.ts;
+  const du = end.u - anchor.u;
+  if (dtMs < 60_000 || du < 0.005) {
+    return { burnRatePctPerHour: null, etaDepletionMs: null, etaDepletionAt: null, depletesBeforeReset: false };
+  }
+
+  const dtHours = dtMs / 3_600_000;
+  const burnRateFractionPerHour = du / dtHours;
+  const burnRatePctPerHour = Math.round(burnRateFractionPerHour * 100 * 10) / 10;
+
+  if (typeof remainingFraction !== 'number' || !Number.isFinite(remainingFraction) || remainingFraction <= 0) {
+    return { burnRatePctPerHour, etaDepletionMs: 0, etaDepletionAt: new Date(nowMs).toISOString(), depletesBeforeReset: true };
+  }
+
+  const etaHours = remainingFraction / burnRateFractionPerHour;
+  const etaDepletionMs = Math.round(etaHours * 3_600_000);
+  const etaTs = nowMs + etaDepletionMs;
+  const resetMs = resetAtIso ? Date.parse(resetAtIso) : NaN;
+  const depletesBeforeReset = Number.isFinite(resetMs) ? etaTs < resetMs : false;
+
+  return {
+    burnRatePctPerHour,
+    etaDepletionMs,
+    etaDepletionAt: new Date(etaTs).toISOString(),
+    depletesBeforeReset,
+  };
+}
+
+function createEmptyEntry(resetAt = null) {
+  return {
+    resetAt,
+    samples: [],
+    anchorTokens: 0,
+    anchorCostUsd: 0,
+    anchorUsed: 0,
+    anchorReqs: 0,
+    midCycleReset: false,
+    pendingBounce: null,
+    priorBaseFullUsd: null,
+    priorBaseFullTokens: null,
+    shiftConfirmUsd: null,
+    shiftConfirmTokens: null,
+    confirmedShiftUsd: false,
+    confirmedShiftTokens: false,
+  };
+}
+
+function estimateSpace({
+  effVal,
+  effUsed,
+  effReqs,
+  samples,
+  livePoint,
+  priorBase,
+  shiftConfirm,
+  confirmedShift,
+  cfg,
+  valueKey,
+}) {
+  if (!(effVal > 0) || !(effUsed > 0)) {
+    return { est: null, obsEst: null, shiftConfirm, confirmedShift };
+  }
+
+  const hasWarm = finitePos(priorBase);
+  const enoughCold =
+    (effUsed >= cfg.coldMinUsed && effReqs >= cfg.coldMinReqs) || effUsed >= cfg.soloMinUsed;
+  const enoughObs = hasWarm ? effUsed >= cfg.warmMinUsed : enoughCold;
+  if (!enoughObs) {
+    return {
+      est: hasWarm ? priorBase : null,
+      obsEst: null,
+      shiftConfirm,
+      confirmedShift,
+    };
+  }
+
+  const ratioEst = effVal / effUsed;
+  const slopeEst = computeTheilSenSlope(samples, livePoint, cfg, valueKey);
+  let obsEst = ratioEst;
+  if (finitePos(slopeEst)) {
+    const ratioVsSlope = ratioEst / slopeEst;
+    const spanU =
+      samples.length > 0 ? livePoint.u - samples[0].u : 0;
+    const tight = spanU >= cfg.slopeMinSpan * 2.5;
+    const divergent = tight
+      ? ratioVsSlope < 0.8 || ratioVsSlope > 1.25
+      : ratioVsSlope < 0.65 || ratioVsSlope > 1.5;
+    obsEst = divergent ? slopeEst : 0.6 * ratioEst + 0.4 * slopeEst;
+  }
+
+  if (!hasWarm) {
+    return { est: obsEst, obsEst, shiftConfirm: null, confirmedShift: false };
+  }
+
+  const rel = obsEst / priorBase;
+  const outOfBand = rel > SHIFT_HIGH || rel < SHIFT_LOW;
+
+  let nextConfirm = shiftConfirm;
+  let nextConfirmed = confirmedShift;
+
+  if (outOfBand && effUsed >= cfg.shiftMinUsed && effReqs >= cfg.shiftMinReqs) {
+    const dir = rel > SHIFT_HIGH ? 1 : -1;
+    if (!nextConfirm || nextConfirm.dir !== dir) {
+      nextConfirm = { dir, u: effUsed, [valueKey]: effVal, r: effReqs };
+    } else {
+      const du = effUsed - nextConfirm.u;
+      const dr = effReqs - nextConfirm.r;
+      const dv = effVal - (nextConfirm[valueKey] || 0);
+      if (du >= cfg.slopeMinSpan && dr >= 4 && dv > 0) {
+        const segEst = dv / du;
+        const segRel = segEst / priorBase;
+        if ((dir === 1 && segRel > SHIFT_HIGH) || (dir === -1 && segRel < SHIFT_LOW)) {
+          nextConfirmed = true;
+        }
+      }
+    }
+    // Regime-shift bypass: follow obsEst immediately rather than dragging with stale prior
+    return { est: obsEst, obsEst, shiftConfirm: nextConfirm, confirmedShift: nextConfirmed };
+  }
+
+  const w = effUsed / (effUsed + cfg.priorShrinkU0);
+  const shrunk = w * obsEst + (1 - w) * priorBase;
+  return { est: shrunk, obsEst, shiftConfirm: nextConfirm, confirmedShift: nextConfirmed };
+}
+
+export class QuotaCalibrationEngine {
+  #db;
+
+  constructor(db) {
+    this.#db = db;
+    this.#ensureTable();
+  }
+
+  #ensureTable() {
+    if (!this.#db) return;
+    this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS quota_calibration (
+        scope_key TEXT PRIMARY KEY,
+        state_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+  }
+
+  #loadEntry(scopeKey) {
+    if (!this.#db) return createEmptyEntry();
+    const row = this.#db
+      .prepare('SELECT state_json FROM quota_calibration WHERE scope_key = ?')
+      .get(scopeKey);
+    if (!row) return createEmptyEntry();
+    try {
+      const parsed = JSON.parse(row.state_json);
+      return { ...createEmptyEntry(parsed.resetAt || null), ...parsed };
+    } catch {
+      return createEmptyEntry();
+    }
+  }
+
+  #saveEntry(scopeKey, entry, nowMs) {
+    if (!this.#db) return;
+    this.#db
+      .prepare(
+        `INSERT OR REPLACE INTO quota_calibration (scope_key, state_json, updated_at)
+         VALUES (?, ?, ?)`,
+      )
+      .run(scopeKey, JSON.stringify(entry), nowMs);
+  }
+
+  /**
+   * Updates calibration state for a `(groupId, windowKind)` window and computes
+   * estimated full capacity (USD + Tokens), remaining estimates, Burn Rate & ETA.
+   */
+  observeAndEstimate({
+    groupId,
+    windowKind,
+    remainingFraction,
+    resetAt = null,
+    observedTokens = 0,
+    observedCostUsd = 0,
+    pricedTokens = null,
+    observedReqs = 0,
+    recentUsdPerToken = null,
+    nowMs = Date.now(),
+  }) {
+    const scopeKey = `${groupId}:${windowKind}`;
+    const cfg = cfgFor(windowKind);
+    const entry = this.#loadEntry(scopeKey);
+
+    if (typeof remainingFraction !== 'number' || !Number.isFinite(remainingFraction)) {
+      return {
+        calibrated: false,
+        estimatedFullUsd: entry.priorBaseFullUsd,
+        estimatedFullTokens: entry.priorBaseFullTokens,
+        remainingUsd: null,
+        remainingTokens: null,
+        space: null,
+        burnRatePctPerHour: null,
+        etaDepletionMs: null,
+        etaDepletionAt: null,
+        depletesBeforeReset: false,
+      };
+    }
+
+    const usedFraction = Math.max(0, Math.min(1, 1 - remainingFraction));
+    const prevResetMs = entry.resetAt ? Date.parse(entry.resetAt) : NaN;
+    const curResetMs = resetAt ? Date.parse(resetAt) : NaN;
+    const isNewCycle =
+      Number.isFinite(prevResetMs) &&
+      Number.isFinite(curResetMs) &&
+      Math.abs(curResetMs - prevResetMs) > RESET_SHIFT_MS;
+
+    if (isNewCycle) {
+      // Promote matured cycle estimate into cross-cycle prior via EMA
+      const lastSample = entry.samples[entry.samples.length - 1];
+      if (lastSample) {
+        const effU = lastSample.u;
+        const effR = lastSample.r;
+        if (effU >= cfg.priorUpdateMinUsed && effR >= cfg.priorUpdateMinReqs) {
+          if (finitePos(lastSample.c)) {
+            const cycUsd = lastSample.c / effU;
+            const alpha = entry.confirmedShiftUsd ? 0.65 : 0.3;
+            entry.priorBaseFullUsd = finitePos(entry.priorBaseFullUsd)
+              ? roundUsd(alpha * cycUsd + (1 - alpha) * entry.priorBaseFullUsd)
+              : roundUsd(cycUsd);
+          }
+          if (finitePos(lastSample.t)) {
+            const cycTok = lastSample.t / effU;
+            const alpha = entry.confirmedShiftTokens ? 0.65 : 0.3;
+            entry.priorBaseFullTokens = finitePos(entry.priorBaseFullTokens)
+              ? Math.round(alpha * cycTok + (1 - alpha) * entry.priorBaseFullTokens)
+              : Math.round(cycTok);
+          }
+        }
+      }
+      entry.resetAt = resetAt;
+      entry.samples = [];
+      entry.anchorTokens = 0;
+      entry.anchorCostUsd = 0;
+      entry.anchorUsed = 0;
+      entry.anchorReqs = 0;
+      entry.midCycleReset = false;
+      entry.pendingBounce = null;
+      entry.shiftConfirmUsd = null;
+      entry.shiftConfirmTokens = null;
+      entry.confirmedShiftUsd = false;
+      entry.confirmedShiftTokens = false;
+    } else if (!entry.resetAt && resetAt) {
+      entry.resetAt = resetAt;
+    }
+
+    // Two-step mid-cycle bounce debounce (3% drop threshold)
+    const lastSample = entry.samples[entry.samples.length - 1] || null;
+    const prevRawUsed = lastSample ? entry.anchorUsed + lastSample.u : entry.anchorUsed;
+
+    if (entry.pendingBounce) {
+      if (usedFraction >= entry.pendingBounce.prevUsed - MID_CYCLE_REVERT_TOLERANCE) {
+        // Transient API glitch reverted -> cancel bounce
+        entry.pendingBounce = null;
+      } else {
+        // Confirmed mid-cycle reset -> commit new anchor at bounce trough
+        entry.anchorTokens = observedTokens;
+        entry.anchorCostUsd = observedCostUsd;
+        entry.anchorUsed = usedFraction;
+        entry.anchorReqs = observedReqs;
+        entry.samples = [];
+        entry.midCycleReset = true;
+        entry.pendingBounce = null;
+      }
+    } else if (lastSample && prevRawUsed - usedFraction > MID_CYCLE_BOUNCE_DELTA) {
+      entry.pendingBounce = { prevUsed: prevRawUsed, droppedTo: usedFraction, at: nowMs };
+      this.#saveEntry(scopeKey, entry, nowMs);
+      return {
+        calibrated: false,
+        bouncePending: true,
+        estimatedFullUsd: null,
+        estimatedFullTokens: null,
+        remainingUsd: null,
+        remainingTokens: null,
+        space: null,
+        burnRatePctPerHour: null,
+        etaDepletionMs: null,
+        etaDepletionAt: null,
+        depletesBeforeReset: false,
+      };
+    }
+
+    const effUsed = Math.max(0, usedFraction - entry.anchorUsed);
+    const effTokens = Math.max(0, observedTokens - entry.anchorTokens);
+    const effCost = Math.max(0, observedCostUsd - entry.anchorCostUsd);
+    const effReqs = Math.max(0, observedReqs - entry.anchorReqs);
+
+    const livePoint = {
+      ts: nowMs,
+      u: Number(effUsed.toFixed(5)),
+      t: Math.round(effTokens),
+      c: roundUsd(effCost),
+      r: Math.round(effReqs),
+    };
+
+    const lastPt = entry.samples[entry.samples.length - 1];
+    if (effUsed > 0 && (!lastPt || effUsed - lastPt.u >= SAMPLE_MIN_STEP)) {
+      entry.samples.push(livePoint);
+      entry.samples = thinSamples(entry.samples, MAX_SAMPLES);
+    }
+
+    const pricedCov =
+      observedTokens > 0
+        ? (pricedTokens !== null ? pricedTokens : observedCostUsd > 0 ? observedTokens : 0) / observedTokens
+        : 0;
+    const useCostSpace = pricedCov >= COST_MIN_PRICED_COVERAGE && effCost > 0;
+
+    let estFullUsd = null;
+    let estFullTokens = null;
+    let space = null;
+
+    if (useCostSpace) {
+      const resUsd = estimateSpace({
+        effVal: effCost,
+        effUsed,
+        effReqs,
+        samples: entry.samples,
+        livePoint,
+        priorBase: entry.priorBaseFullUsd,
+        shiftConfirm: entry.shiftConfirmUsd,
+        confirmedShift: entry.confirmedShiftUsd,
+        cfg,
+        valueKey: 'c',
+      });
+      entry.shiftConfirmUsd = resUsd.shiftConfirm;
+      entry.confirmedShiftUsd = resUsd.confirmedShift;
+      if (finitePos(resUsd.est)) {
+        estFullUsd = roundUsd(resUsd.est);
+        const convRate = finitePos(recentUsdPerToken)
+          ? recentUsdPerToken
+          : effTokens > 0
+            ? effCost / effTokens
+            : null;
+        if (finitePos(convRate)) {
+          estFullTokens = Math.round(estFullUsd / convRate);
+        }
+        space = 'usd';
+      }
+    }
+
+    if (!finitePos(estFullTokens)) {
+      const resTok = estimateSpace({
+        effVal: effTokens,
+        effUsed,
+        effReqs,
+        samples: entry.samples,
+        livePoint,
+        priorBase: entry.priorBaseFullTokens,
+        shiftConfirm: entry.shiftConfirmTokens,
+        confirmedShift: entry.confirmedShiftTokens,
+        cfg,
+        valueKey: 't',
+      });
+      entry.shiftConfirmTokens = resTok.shiftConfirm;
+      entry.confirmedShiftTokens = resTok.confirmedShift;
+      if (finitePos(resTok.est)) {
+        estFullTokens = Math.round(resTok.est);
+        if (!finitePos(estFullUsd) && finitePos(recentUsdPerToken)) {
+          estFullUsd = roundUsd(estFullTokens * recentUsdPerToken);
+        }
+        space = space || 'tokens';
+      }
+    }
+
+    const burn = computeBurnRateAndEta(entry.samples, livePoint, remainingFraction, resetAt, nowMs);
+    this.#saveEntry(scopeKey, entry, nowMs);
+
+    return {
+      calibrated: finitePos(estFullTokens) || finitePos(estFullUsd),
+      estimatedFullUsd: estFullUsd,
+      estimatedFullTokens: estFullTokens,
+      remainingUsd: finitePos(estFullUsd) ? roundUsd(estFullUsd * remainingFraction) : null,
+      remainingTokens: finitePos(estFullTokens) ? Math.round(estFullTokens * remainingFraction) : null,
+      space,
+      ...burn,
+    };
+  }
+}

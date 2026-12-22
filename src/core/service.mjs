@@ -12,10 +12,12 @@ import {
   fetchGeneratorMetadata,
   fetchStreamContextWindowUsage,
   fetchTokenBase,
+  fetchUserQuotaSummary,
 } from './ls-client.mjs';
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
-import { classifyModel, estimateCostUsd } from './pricing.mjs';
+import { classifyModel, estimateCostUsd, quotaFamily } from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
+import { QuotaCalibrationEngine } from './quota.mjs';
 import { classifyRates, summarizeRates } from './rate-quality.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
 import { classifyToolName, localDateKey } from './transcript.mjs';
@@ -1197,6 +1199,117 @@ function readSafeFilePreview(params = {}) {
   };
 }
 
+async function buildQuotaSummary(params = {}, { store = sharedIndexStore, quotaOverride = null, signal = null } = {}) {
+  const rawQuota = quotaOverride
+    ? quotaOverride
+    : await fetchUserQuotaSummary({ forceRefresh: Boolean(params.forceRefresh), signal });
+
+  if (!rawQuota || !rawQuota.available) {
+    return { available: false, groups: [], fetchedAt: new Date().toISOString() };
+  }
+
+  const { rollups } = await store.syncIndexAsync();
+  const hasDedicatedArgon = rawQuota.groups.some((g) => /argon/i.test(`${g.id} ${g.name}`));
+  const normFam = (modelName) => {
+    const f = quotaFamily(modelName);
+    return f === 'gemini-argon' && !hasDedicatedArgon ? 'gemini' : f;
+  };
+  const groupToFam = (group) => {
+    const raw = `${group.id} ${group.name}`;
+    if (/argon/i.test(raw)) return hasDedicatedArgon ? 'gemini-argon' : 'gemini';
+    if (/claude|gpt|3p|openai|anthropic/i.test(raw)) return '3p';
+    return 'gemini';
+  };
+
+  // Aggregate recent 7-day & cycle usage per quota family from indexed dailyBuckets
+  const nowMs = Date.now();
+  const weekAgoKey = localDateKey(nowMs - 7 * 86_400_000);
+  const todayKey = localDateKey(nowMs);
+
+  const familyStats = {
+    gemini: { recentTokens: 0, recentCost: 0, weekTokens: 0, weekCost: 0, weekReqs: 0, dayTokens: 0, dayCost: 0, dayReqs: 0 },
+    'gemini-argon': { recentTokens: 0, recentCost: 0, weekTokens: 0, weekCost: 0, weekReqs: 0, dayTokens: 0, dayCost: 0, dayReqs: 0 },
+    '3p': { recentTokens: 0, recentCost: 0, weekTokens: 0, weekCost: 0, weekReqs: 0, dayTokens: 0, dayCost: 0, dayReqs: 0 },
+  };
+
+  for (const rollup of rollups.values()) {
+    for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
+      if (day < weekAgoKey) continue;
+      const modelsObj = b.models && typeof b.models === 'object' ? b.models : null;
+      if (!modelsObj) continue;
+      for (const [mName, mData] of Object.entries(modelsObj)) {
+        const fam = normFam(mName);
+        if (!fam || !familyStats[fam]) continue;
+        const tok =
+          (mData.inputTokens || 0) +
+          (mData.cacheReadTokens || 0) +
+          (mData.cacheWriteTokens || 0) +
+          (mData.outputTokens || 0);
+        const cost = mData.costUsd || 0;
+        const calls = mData.calls || 0;
+        const s = familyStats[fam];
+        s.recentTokens += tok;
+        s.recentCost += cost;
+        s.weekTokens += tok;
+        s.weekCost += cost;
+        s.weekReqs += calls;
+        if (day === todayKey) {
+          s.dayTokens += tok;
+          s.dayCost += cost;
+          s.dayReqs += calls;
+        }
+      }
+    }
+  }
+
+  const engine = new QuotaCalibrationEngine(store.getDatabase());
+  const groups = rawQuota.groups.map((group) => {
+    const fam = groupToFam(group);
+    const fs = familyStats[fam] || familyStats.gemini;
+    const recentRate = fs.recentTokens > 0 ? fs.recentCost / fs.recentTokens : null;
+
+    const enrichedWindows = {};
+    for (const winKind of ['5h', 'weekly']) {
+      const win = group.windows?.[winKind];
+      if (!win || !win.available) {
+        enrichedWindows[winKind] = win || { available: false };
+        continue;
+      }
+      const obsTokens = winKind === '5h' ? fs.dayTokens : fs.weekTokens;
+      const obsCost = winKind === '5h' ? fs.dayCost : fs.weekCost;
+      const obsReqs = winKind === '5h' ? fs.dayReqs : fs.weekReqs;
+      const cal = engine.observeAndEstimate({
+        groupId: group.id,
+        windowKind: winKind,
+        remainingFraction: win.remaining,
+        resetAt: win.resetAt,
+        observedTokens: obsTokens,
+        observedCostUsd: obsCost,
+        observedReqs: obsReqs,
+        recentUsdPerToken: recentRate,
+        nowMs,
+      });
+      enrichedWindows[winKind] = {
+        ...win,
+        calibration: cal,
+      };
+    }
+
+    return {
+      ...group,
+      family: fam,
+      windows: enrichedWindows,
+    };
+  });
+
+  return {
+    available: true,
+    source: rawQuota.source,
+    fetchedAt: rawQuota.fetchedAt,
+    groups,
+  };
+}
+
 export async function handlePrismRoute(route, params = {}, context = {}) {
   const normalizedRoute = String(route || '').trim().replace(/^\/+/, '');
   const sqliteAvailable = await isNodeSqliteAvailable();
@@ -1209,6 +1322,13 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
 
     case 'overview':
       return buildOverview(params, store);
+
+    case 'quota.summary':
+      return buildQuotaSummary(params, {
+        store,
+        quotaOverride: context.quotaOverride || null,
+        signal: context.signal || null,
+      });
 
     case 'session.detail':
       return buildSessionDetail(params.conversationId || context.conversationId, {

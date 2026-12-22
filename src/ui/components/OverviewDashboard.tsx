@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
 import type { PrismTransport } from '../transport-types';
-import type { OverviewData } from '../types';
+import type { OverviewData, QuotaSummaryData } from '../types';
 
 interface OverviewDashboardProps {
   transport: PrismTransport;
@@ -67,8 +67,22 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
   const [sort, setSort] = useState<SortKey>('recent');
 
   const [data, setData] = useState<OverviewData | null>(null);
+  const [quota, setQuota] = useState<QuotaSummaryData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+
+  const fetchQuota = useCallback(async (forceRefresh = false) => {
+    try {
+      const res = await transport.invoke<QuotaSummaryData>('quota.summary', { forceRefresh });
+      if (res && res.available) setQuota(res);
+    } catch {
+      // Fail soft when LS quota RPC is unavailable
+    }
+  }, [transport]);
+
+  useEffect(() => {
+    void fetchQuota(false);
+  }, [fetchQuota]);
 
   const fetchOverview = useCallback(async () => {
     setLoading(true);
@@ -228,6 +242,62 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       )}
 
       {error && <div class="hp-alert">Overview error: {error}</div>}
+
+      {/* Account Quota & Burn Rate Strip (shown only when LS quota RPC is available) */}
+      {quota?.available && quota.groups.length > 0 && (
+        <section class="hp-card">
+          <div class="hp-card-head">
+            <h2>Account Quota & Burn Rate</h2>
+            <button type="button" class="hp-mini-pill" onClick={() => void fetchQuota(true)}>
+              Refresh Quota
+            </button>
+          </div>
+          <div class="hp-kpi-grid">
+            {quota.groups.map((grp) => (
+              <div key={grp.id} class="hp-kpi-card">
+                <span class="hp-kpi-label">{grp.name}</span>
+                {(['5h', 'weekly'] as const).map((wk) => {
+                  const win = grp.windows?.[wk];
+                  if (!win || !win.available) return null;
+                  const pct =
+                    typeof win.remaining === 'number' ? Math.round(win.remaining * 1000) / 10 : null;
+                  const cal = win.calibration;
+                  const tone =
+                    pct !== null && pct <= 15
+                      ? 'var(--hp-err)'
+                      : pct !== null && pct <= 35
+                        ? 'var(--hp-warn)'
+                        : 'var(--hp-ok)';
+                  return (
+                    <div key={wk} style={{ marginTop: '6px' }}>
+                      <div class="hp-rank-top" style={{ fontSize: '11.5px' }}>
+                        <span>{wk === '5h' ? '5h Window' : 'Weekly'}</span>
+                        <span class="hp-mono" style={{ color: tone }}>
+                          {pct !== null ? `${pct}% left` : 'n/a'}
+                        </span>
+                      </div>
+                      <div class="hp-bar-bg">
+                        <span style={{ width: `${pct !== null ? Math.max(2, pct) : 0}%`, background: tone }} />
+                      </div>
+                      <div class="hp-dim hp-mono" style={{ fontSize: '10.5px', marginTop: '2px' }}>
+                        {cal?.calibrated && cal.estimatedFullTokens
+                          ? `≈${fmtTokens(cal.remainingTokens || 0)} / ${fmtTokens(cal.estimatedFullTokens)}`
+                          : win.resetAt
+                            ? `Resets ${new Date(win.resetAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                            : 'Calibrating...'}
+                        {cal?.burnRatePctPerHour ? ` · ${cal.burnRatePctPerHour}%/h` : ''}
+                        {cal?.etaDepletionMs && cal.depletesBeforeReset
+                          ? ` · ETA ${fmtMs(cal.etaDepletionMs)}`
+                          : ''}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* KPI Cards */}
       {kpi && (

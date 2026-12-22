@@ -13,8 +13,10 @@ import {
   fetchGeneratorMetadataFromList,
   fetchStreamContextWindowUsage,
   fetchTokenBase,
+  fetchUserQuotaSummary,
   getLsClientDiagnostics,
   normalizeHostContextUsage,
+  normalizeQuotaSummary,
   normalizeTokenBaseDrilldown,
   parseGoDurationMs,
   resetLsClientState,
@@ -29,6 +31,7 @@ import {
   quotaFamily,
 } from '../src/core/pricing.mjs';
 import { decodeGenMetadataBlob, parseWireFields, readLatestPromptAudit } from '../src/core/proto-wire.mjs';
+import { computeBurnRateAndEta, computeTheilSenSlope, QuotaCalibrationEngine } from '../src/core/quota.mjs';
 import { classifyRates, summarizeRates } from '../src/core/rate-quality.mjs';
 import { handlePrismRoute, unionDurationMs } from '../src/core/service.mjs';
 import { listConversationSummaries, normalizeWorkspaceUri } from '../src/core/summaries.mjs';
@@ -870,6 +873,128 @@ test('async chunked streaming index resumes from byte offset and rescans on rewi
     if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
     else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
     rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('RetrieveUserQuotaSummary normalization, Argon isolation, USD calibration, 3% bounce debounce, and Burn Rate ETA', async () => {
+  // 1. Flat legacy buckets must keep Argon weekly isolated from regular Gemini weekly
+  const norm = normalizeQuotaSummary({
+    buckets: [
+      { bucketId: 'gemini-5h', displayName: 'Gemini', remainingFraction: 0.72, resetTime: '2026-12-22T18:00:00Z' },
+      { bucketId: 'gemini-weekly', displayName: 'Gemini', remainingFraction: 0.85, resetTime: '2026-12-28T00:00:00Z' },
+      { bucketId: 'gemini-argon-wtu-weekly', displayName: 'Gemini 4 Argon', remaining: { remainingFraction: 0.4 }, resetTime: '2026-12-28T00:00:00Z' },
+    ],
+  });
+  assert.equal(norm?.groups.length, 2);
+  const argonGroup = norm?.groups.find((g) => g.id === 'gemini-argon-wtu');
+  assert.equal(argonGroup?.windows.weekly.remaining, 0.4);
+  assert.equal(argonGroup?.windows['5h'].available, false);
+
+  // 2. Theil-Sen slope & Burn Rate / ETA
+  const t0 = Date.parse('2026-12-22T10:00:00Z');
+  const samples = [
+    { ts: t0, u: 0.05, c: 2.5, t: 250_000, r: 5 },
+    { ts: t0 + 1800_000, u: 0.15, c: 7.5, t: 750_000, r: 15 },
+    { ts: t0 + 3600_000, u: 0.25, c: 12.5, t: 1_250_000, r: 25 },
+  ];
+  const slopeUsd = computeTheilSenSlope(samples, { ts: t0 + 5400_000, u: 0.35, c: 17.5, t: 1_750_000, r: 35 }, { slopeMinSpan: 0.03, slopeMinPairDu: 0.01 }, 'c');
+  assert.equal(Math.round(slopeUsd), 50); // $50 full quota
+
+  const burn = computeBurnRateAndEta(samples, { ts: t0 + 5400_000, u: 0.35, c: 17.5, t: 1_750_000, r: 35 }, 0.65, '2026-12-22T20:00:00Z', t0 + 5400_000);
+  // 0.30 used in 1.5h => 20%/h -> 65% left => 3.25h ETA (before 20:00 reset)
+  assert.equal(burn.burnRatePctPerHour, 20);
+  assert.equal(burn.depletesBeforeReset, true);
+
+  // 3. SQLite-backed QuotaCalibrationEngine + 3% mid-cycle bounce debounce
+  const tmpDir = mkdtempSync(join(tmpdir(), 'hakiprism-step9-'));
+  const store = new HakiprismIndexStore(join(tmpDir, 'index.db'));
+  try {
+    const engine = new QuotaCalibrationEngine(store.getDatabase());
+    const resetAt = '2026-12-22T20:00:00Z';
+    const r1 = engine.observeAndEstimate({
+      groupId: 'gemini',
+      windowKind: '5h',
+      remainingFraction: 0.9,
+      resetAt,
+      observedTokens: 500_000,
+      observedCostUsd: 5.0,
+      observedReqs: 10,
+      recentUsdPerToken: 0.00001,
+      nowMs: t0,
+    });
+    assert.equal(r1.calibrated, true);
+    assert.equal(r1.space, 'usd');
+    assert.equal(r1.estimatedFullUsd, 50);
+    assert.equal(r1.estimatedFullTokens, 5_000_000);
+
+    // Sudden 5% drop in usedFraction (remaining jumps 0.90 -> 0.95) triggers pendingBounce debounce
+    const bounced = engine.observeAndEstimate({
+      groupId: 'gemini',
+      windowKind: '5h',
+      remainingFraction: 0.95,
+      resetAt,
+      observedTokens: 500_000,
+      observedCostUsd: 5.0,
+      observedReqs: 10,
+      recentUsdPerToken: 0.00001,
+      nowMs: t0 + 60_000,
+    });
+    assert.equal(bounced.bouncePending, true);
+    assert.equal(bounced.estimatedFullTokens, null);
+
+    // Reverts back to 0.89 -> glitch dismissed cleanly, calibration resumes
+    const recovered = engine.observeAndEstimate({
+      groupId: 'gemini',
+      windowKind: '5h',
+      remainingFraction: 0.89,
+      resetAt,
+      observedTokens: 550_000,
+      observedCostUsd: 5.5,
+      observedReqs: 12,
+      recentUsdPerToken: 0.00001,
+      nowMs: t0 + 120_000,
+    });
+    assert.equal(recovered.calibrated, true);
+    assert.equal(recovered.bouncePending, undefined);
+
+    // Test quota.summary route end-to-end with mock LS HTTP server
+    const srv = createServer((req, res) => {
+      req.resume();
+      if (req.url?.endsWith('/RetrieveUserQuotaSummary')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            groups: [
+              {
+                displayName: 'Gemini',
+                buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.8, resetTime: resetAt }],
+              },
+            ],
+          }),
+        );
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const { port } = srv.address();
+    const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+    try {
+      process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${port}`;
+      resetLsClientState();
+      const fetched = await fetchUserQuotaSummary();
+      assert.equal(fetched?.available, true);
+      assert.equal(fetched?.groups[0].windows['5h'].remaining, 0.8);
+    } finally {
+      resetLsClientState();
+      await new Promise((r) => srv.close(r));
+      if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+      else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+    }
+  } finally {
+    store.close();
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

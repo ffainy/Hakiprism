@@ -1270,3 +1270,131 @@ body,
   gap: 6px;
   font-size: 11px;
 }
+
+/* === Phase 5: File Activity, Commands & Fleet === */
+
+.hp-diff-summary {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: 8px;
+  font-family: var(--hp-font-mono);
+  font-size: 11px;
+  text-transform: none;
+}
+
+.hp-diff-add {
+  color: var(--hp-ok);
+}
+
+.hp-diff-del {
+  color: var(--hp-err);
+}
+
+.hp-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+}
+
+.hp-file-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--hp-fg);
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+
+.hp-file-names {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.hp-file-dir {
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hp-file-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.hp-prog-bars {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@container (min-width: 560px) {
+  .hp-prog-bars {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.hp-fleet-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hp-fleet-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--hp-border);
+  background: var(--hp-surface-elev);
+
+  &.current {
+    border-color: color-mix(in oklch, var(--hp-accent) 55%, var(--hp-border));
+    background: color-mix(in oklch, var(--hp-accent) 10%, var(--hp-surface-elev));
+  }
+}
+
+.hp-fleet-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hp-fleet-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.hp-fleet-title {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hp-fleet-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--hp-fg-muted);
+}

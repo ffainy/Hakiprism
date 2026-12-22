@@ -3,7 +3,10 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { fmtRelativeTime } from '../format';
 import type { PrismTransport } from '../transport-types';
 import type { SessionDetailData } from '../types';
+import { CommandExecutions } from './CommandExecutions';
 import { ContextBrowser } from './ContextBrowser';
+import { FileActivity } from './FileActivity';
+import { FleetView } from './FleetView';
 import { PromptAudit } from './PromptAudit';
 import { SessionStats } from './SessionStats';
 import { TimelineChart } from './TimelineChart';
@@ -218,22 +221,38 @@ export function SessionDashboard({
         <PromptAudit transport={transport} conversationId={conversationId} />
       )}
 
-      {detail?.found && tab !== 'timeline' && tab !== 'browser' && tab !== 'audit' && (
-        renderTabContent ? (
-          renderTabContent({
-            tab,
-            conversationId,
-            selectedStepIndex,
-            onJumpBrowserStep: handleInspectStep,
-            onSelectConversation,
-          })
-        ) : (
-          <section class="hp-card">
-            <h2>{tabs.find((t) => t.id === tab)?.label}</h2>
-            <p class="hp-empty">View loading in upcoming phase...</p>
-          </section>
-        )
+      {detail?.found && tab === 'files' && (
+        <FileActivity
+          transport={transport}
+          conversationId={conversationId}
+          onJumpStep={handleInspectStep}
+        />
       )}
+
+      {detail?.found && tab === 'commands' && (
+        <CommandExecutions
+          transport={transport}
+          conversationId={conversationId}
+          onJumpStep={handleInspectStep}
+        />
+      )}
+
+      {detail?.found && tab === 'fleet' && (
+        <FleetView
+          transport={transport}
+          conversationId={conversationId}
+          onSelectConversation={onSelectConversation}
+        />
+      )}
+
+      {detail?.found && renderTabContent &&
+        renderTabContent({
+          tab,
+          conversationId,
+          selectedStepIndex,
+          onJumpBrowserStep: handleInspectStep,
+          onSelectConversation,
+        })}
     </div>
   );
 }

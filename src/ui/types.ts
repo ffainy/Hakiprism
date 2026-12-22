@@ -37,6 +37,8 @@ export interface TimelinePoint {
   streamingMs: number;
   totalModelMs: number;
   tps: number;
+  rateStatus?: 'ok' | 'unreliable' | 'missing';
+  rateReasons?: string[];
   toolCalls: string[];
   bands: ContextBands;
   milestones: MilestoneItem[];
@@ -97,6 +99,13 @@ export interface SessionDetailData {
     gapMs: number;
     medianTtftMs: number;
     medianTps: number;
+    avgTps?: number;
+    latestTps?: number | null;
+    peakTps?: number;
+    latestRateStatus?: 'ok' | 'unreliable' | 'missing';
+    excludedRateCount?: number;
+    rateBasis?: 'response' | 'all-output';
+    timingReasons?: Record<string, number>;
   };
   currentWindow?: {
     totalTokens: number;

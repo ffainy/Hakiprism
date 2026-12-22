@@ -17,6 +17,7 @@ import {
   quotaFamily,
 } from '../src/core/pricing.mjs';
 import { decodeGenMetadataBlob, parseWireFields, readLatestPromptAudit } from '../src/core/proto-wire.mjs';
+import { classifyRates, summarizeRates } from '../src/core/rate-quality.mjs';
 import { handlePrismRoute } from '../src/core/service.mjs';
 import { listConversationSummaries, normalizeWorkspaceUri } from '../src/core/summaries.mjs';
 import {
@@ -322,6 +323,102 @@ test('cacheWriteTokens accounting, model-switch maxContextTokens, and aborted-ta
     else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
     rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('response-only TPS calculation and anomaly quarantine (retry, tool-window, MAD outlier)', () => {
+  // Gemini thinking (900 tok) + response (100 tok) over 2s streaming => 50 tok/s (not 500 tok/s!)
+  const meta = fetchGeneratorMetadataFromList([
+    {
+      stepIndices: [1],
+      chatModel: {
+        responseModel: 'gemini-4-neon-high',
+        timeToFirstToken: '3.0s',
+        streamingDuration: '2.0s',
+        usage: {
+          apiProvider: 'GOOGLE_GEMINI',
+          inputTokens: 5000,
+          outputTokens: 1000,
+          thinkingOutputTokens: 900,
+          responseOutputTokens: 100,
+        },
+      },
+    },
+    {
+      // Retry-scope mismatch: 2 retryInfos with differing output counts
+      stepIndices: [2],
+      chatModel: {
+        responseModel: 'gemini-4-neon-high',
+        timeToFirstToken: '1.0s',
+        streamingDuration: '1.0s',
+        usage: {
+          apiProvider: 'GOOGLE_GEMINI',
+          inputTokens: 5000,
+          outputTokens: 200,
+          responseOutputTokens: 200,
+        },
+        retryInfos: [
+          { usage: { outputTokens: 50, responseOutputTokens: 50 } },
+          { usage: { outputTokens: 200, responseOutputTokens: 200 } },
+        ],
+      },
+    },
+  ]);
+
+  assert.equal(meta.calls[0].responseTokensForTps, 100);
+  assert.equal(meta.calls[0].tps, 50);
+  assert.equal(meta.calls[0].rateBasis, 'response');
+  assert.deepEqual(meta.calls[0].rateReasons, []);
+  assert.ok(meta.calls[1].rateReasons.includes('retry-scope'));
+
+  const profile = '["GOOGLE_GEMINI","gemini 4 neon","response"]';
+  const samples = [
+    // 5 baseline >=1s samples around 100 tok/s
+    ...[95, 100, 102, 98, 105].map((tps) => ({
+      responseTokens: tps * 2,
+      durationSec: 2,
+      ttftSec: 0.5,
+      tps,
+      toolOnly: false,
+      profile,
+      basis: 'response',
+      reasons: [],
+    })),
+    // Short tool-only window: streaming 0.08s (<1s), ttft 3.0s (>=2s, ratio 37.5 >= 20)
+    {
+      responseTokens: 240,
+      durationSec: 0.08,
+      ttftSec: 3.0,
+      tps: 3000,
+      toolOnly: true,
+      profile,
+      basis: 'response',
+      reasons: [],
+    },
+    // Short extreme MAD outlier (not tool-only): 1500 tok/s over 0.2s (> 8 * 100)
+    {
+      responseTokens: 300,
+      durationSec: 0.2,
+      ttftSec: 0.4,
+      tps: 1500,
+      toolOnly: false,
+      profile,
+      basis: 'response',
+      reasons: [],
+    },
+  ];
+
+  classifyRates(samples);
+  assert.equal(samples[5].status, 'unreliable');
+  assert.ok(samples[5].reasons.includes('short-tool-window'));
+  assert.equal(samples[6].status, 'unreliable');
+  assert.ok(samples[6].reasons.includes('short-outlier'));
+
+  const summary = summarizeRates(samples);
+  assert.equal(summary.measuredCount, 5);
+  assert.equal(summary.excludedCount, 2);
+  assert.equal(summary.avgTps, 100);
+  assert.equal(summary.latestRateStatus, 'unreliable');
+  assert.equal(summary.latestTps, null);
 });
 
 test('incremental SQLite index sync and live local AGY smoke verification', async () => {

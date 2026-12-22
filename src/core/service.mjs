@@ -12,6 +12,7 @@ import { fetchGeneratorMetadata } from './ls-client.mjs';
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
 import { classifyModel, estimateCostUsd } from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
+import { classifyRates, summarizeRates } from './rate-quality.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
 import { classifyToolName, localDateKey } from './transcript.mjs';
 
@@ -412,7 +413,7 @@ async function buildSessionDetail(
   let peakContext = 0;
   let lastActualPoint = null;
   const ttfts = [];
-  const tpsList = [];
+  const rateSamples = [];
   let mediaCount = 0;
   let activeMs = 0;
   let prevTs = 0;
@@ -530,13 +531,35 @@ async function buildSessionDetail(
 
       const ttftMs = lsCall?.ttftMs || 0;
       const streamingMs = lsCall?.streamingMs || 0;
-      const tps = lsCall?.tps || 0;
       if (ttftMs > 0) {
         totalTtftMs += ttftMs;
         ttfts.push(ttftMs);
       }
       if (streamingMs > 0) totalStreamingMs += streamingMs;
-      if (tps > 0) tpsList.push(tps);
+
+      const toolOnly = s.toolCalls.length > 0 && !String(s.reply || '').trim();
+      const responseTokensForTps =
+        lsCall && lsCall.responseTokensForTps !== undefined
+          ? lsCall.responseTokensForTps
+          : respTok > 0 || outTok > 0
+            ? respTok
+            : null;
+      const rateBasis = lsCall?.rateBasis || (hasExactSplit ? 'response' : 'all-output');
+      const durationSec = streamingMs / 1000;
+      const rawTps =
+        responseTokensForTps !== null && durationSec > 0 ? responseTokensForTps / durationSec : null;
+      const sample = {
+        timelineIndex: timeline.length,
+        responseTokens: responseTokensForTps,
+        durationSec,
+        ttftSec: ttftMs / 1000,
+        tps: rawTps,
+        toolOnly,
+        basis: rateBasis,
+        profile: JSON.stringify([lsCall?.apiProvider || '', modelInfo.canonicalKey || modelSlug, rateBasis]),
+        reasons: Array.isArray(lsCall?.rateReasons) ? [...lsCall.rateReasons] : [],
+      };
+      rateSamples.push(sample);
 
       totalCostUsd += estimateCostUsd(modelSlug, {
         inputTokens: inTok,
@@ -623,7 +646,9 @@ async function buildSessionDetail(
         ttftMs,
         streamingMs,
         totalModelMs: Math.round((ttftMs + streamingMs) * 10) / 10,
-        tps,
+        tps: 0,
+        rateStatus: 'missing',
+        rateReasons: [],
         toolCalls: s.toolCalls.map((tc) => tc.name),
         bands,
         milestones: stepMilestones,
@@ -639,6 +664,20 @@ async function buildSessionDetail(
       cumThinkingReplyTok += outTok;
       cumToolIoTok += s.estimatedToolCallTokens || 0;
     }
+  }
+
+  // Run cross-sample TPS timing quality classification & quarantine
+  classifyRates(rateSamples);
+  const rateSummary = summarizeRates(rateSamples);
+  for (const sample of rateSamples) {
+    const pt = timeline[sample.timelineIndex];
+    if (!pt) continue;
+    pt.rateStatus = sample.status;
+    pt.rateReasons = sample.reasons;
+    pt.tps =
+      sample.status === 'ok' && typeof sample.tps === 'number' && Number.isFinite(sample.tps)
+        ? Math.round(sample.tps * 10) / 10
+        : 0;
   }
 
   const latestPoint = timeline[timeline.length - 1] || null;
@@ -710,7 +749,14 @@ async function buildSessionDetail(
       toolTotalMs: Math.round(totalToolMs),
       gapMs: Math.round(gapMs),
       medianTtftMs: median(ttfts),
-      medianTps: median(tpsList),
+      medianTps: rateSummary.medianTps,
+      avgTps: rateSummary.avgTps,
+      latestTps: rateSummary.latestTps,
+      peakTps: rateSummary.peakTps,
+      latestRateStatus: rateSummary.latestRateStatus,
+      excludedRateCount: rateSummary.excludedCount,
+      rateBasis: rateSummary.rateBasis,
+      timingReasons: rateSummary.timingReasons,
     },
     currentWindow: {
       totalTokens: currentContextTokens,

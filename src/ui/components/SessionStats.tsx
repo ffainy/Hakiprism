@@ -139,8 +139,20 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               <dd>{fmtMs(time.medianTtftMs)}</dd>
             </div>
             <div class="hp-kv">
-              <dt>Median Output Speed</dt>
-              <dd>{time.medianTps > 0 ? `${time.medianTps} tok/s` : '—'}</dd>
+              <dt>Output Speed ({time.rateBasis === 'response' ? 'resp' : 'all'})</dt>
+              <dd
+                title={
+                  (time.excludedRateCount || 0) > 0
+                    ? `Quarantined ${time.excludedRateCount} unreliable timing sample(s)`
+                    : undefined
+                }
+              >
+                {time.latestRateStatus === 'unreliable'
+                  ? `Timing uncertain${(time.avgTps || time.medianTps) > 0 ? ` · avg ${time.avgTps || time.medianTps} tok/s` : ''}`
+                  : (time.avgTps || time.medianTps) > 0
+                    ? `${time.avgTps || time.medianTps} tok/s${(time.excludedRateCount || 0) > 0 ? ` (${time.excludedRateCount} excl)` : ''}`
+                    : '—'}
+              </dd>
             </div>
             <div class="hp-kv">
               <dt>Model / Tool / Gap</dt>

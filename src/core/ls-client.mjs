@@ -92,9 +92,48 @@ export function fetchGeneratorMetadataFromList(list) {
 
     const ttftMs = parseGoDurationMs(cm.timeToFirstToken);
     const streamingMs = parseGoDurationMs(cm.streamingDuration);
+
+    // Gemini may complete thinking before the first visible token (during TTFT).
+    // Pair streamingDuration with responseOutputTokens (not thinkingOutputTokens).
+    const responseTokensForTps =
+      rawResponse !== null
+        ? rawResponse
+        : rawOutput !== null && rawThinking !== null
+          ? Math.max(0, rawOutput - rawThinking)
+          : rawOutput;
+    const rateBasis = rawResponse !== null || rawThinking !== null ? 'response' : 'all-output';
+
+    const rateReasons = [];
+    const outputInvalid =
+      (usage.outputTokens !== undefined && rawOutput === null) ||
+      (usage.responseOutputTokens !== undefined && rawResponse === null) ||
+      (usage.thinkingOutputTokens !== undefined && rawThinking === null);
+    if (
+      outputInvalid ||
+      (rawOutput !== null &&
+        ((rawResponse !== null && rawResponse > rawOutput) ||
+          (rawThinking !== null && rawThinking > rawOutput) ||
+          (rawResponse !== null && rawThinking !== null && rawResponse + rawThinking > rawOutput)))
+    ) {
+      rateReasons.push('token-scope');
+    }
+
+    // A single retryInfos item is the ordinary attempt record, not a retry.
+    const retryAttempts = (Array.isArray(cm.retryInfos) ? cm.retryInfos : []).filter((info) => info?.usage);
+    if (
+      retryAttempts.length > 1 &&
+      retryAttempts.some((info) =>
+        ['outputTokens', 'responseOutputTokens', 'thinkingOutputTokens'].some(
+          (k) => parseTokenCount(info.usage[k]) !== parseTokenCount(usage[k]),
+        ),
+      )
+    ) {
+      rateReasons.push('retry-scope');
+    }
+
     const tps =
-      streamingMs > 50 && outputTokens > 0
-        ? Math.round((outputTokens / (streamingMs / 1000)) * 10) / 10
+      streamingMs > 0 && responseTokensForTps !== null && responseTokensForTps > 0
+        ? Math.round((responseTokensForTps / (streamingMs / 1000)) * 10) / 10
         : 0;
 
     const ctxMeta = cm.chatStartMetadata?.contextWindowMetadata || {};
@@ -139,6 +178,9 @@ export function fetchGeneratorMetadataFromList(list) {
       streamingMs,
       totalModelMs: Math.round((ttftMs + streamingMs) * 10) / 10,
       tps,
+      responseTokensForTps,
+      rateBasis,
+      rateReasons,
       estimatedTokensUsed,
       maxContextTokens,
       checkpointIndex: Number(cm.chatStartMetadata?.checkpointIndex ?? -1),

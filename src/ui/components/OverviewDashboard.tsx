@@ -123,20 +123,29 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
 
   // Daily stacked bar chart geometry
   const daily = data?.dailySeries || [];
-  const maxDayTok = Math.max(1000, ...daily.map((d) => d.inputTokens + d.cacheReadTokens + d.outputTokens));
+  const maxDayTok = Math.max(
+    1000,
+    ...daily.map((d) => d.inputTokens + d.cacheReadTokens + (d.cacheWriteTokens || 0) + d.outputTokens),
+  );
 
-  // Donut chart for token mix (Input / Cache Read / Output)
+  // Donut chart for token mix (Input / Cache Read / Cache Write / Output)
   const kpi = data?.kpi;
-  const donutTotal = Math.max(1, (kpi?.inputTokens || 0) + (kpi?.cacheReadTokens || 0) + (kpi?.outputTokens || 0));
+  const donutTotal = Math.max(
+    1,
+    (kpi?.inputTokens || 0) + (kpi?.cacheReadTokens || 0) + (kpi?.cacheWriteTokens || 0) + (kpi?.outputTokens || 0),
+  );
   const donutSegments = [
     { label: 'Cache Read', value: kpi?.cacheReadTokens || 0, color: 'var(--prism-user)' },
-    { label: 'Uncached In', value: kpi?.inputTokens || 0, color: 'var(--prism-tools)' },
+    { label: 'Uncached In', value: (kpi?.inputTokens || 0) + (kpi?.cacheWriteTokens || 0), color: 'var(--prism-tools)' },
     { label: 'Output', value: kpi?.outputTokens || 0, color: 'var(--prism-thinking)' },
   ];
 
   const totalModelTokens = Math.max(
     1,
-    (data?.models || []).reduce((s, m) => s + m.inputTokens + m.cacheReadTokens + m.outputTokens, 0),
+    (data?.models || []).reduce(
+      (s, m) => s + m.inputTokens + m.cacheReadTokens + (m.cacheWriteTokens || 0) + m.outputTokens,
+      0,
+    ),
   );
 
   return (
@@ -230,7 +239,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
           </div>
           <div class="hp-kpi-card">
             <span class="hp-kpi-label">Cache Hit Rate</span>
-            <strong class="hp-kpi-val hp-val-ok">{kpi.cacheHitRate}%</strong>
+            <strong class="hp-kpi-val hp-val-ok">{kpi.cacheHitRate !== null ? `${kpi.cacheHitRate}%` : '—'}</strong>
             <span class="hp-kpi-sub">Saved {fmtTokens(kpi.cacheSavedTokens)} tok</span>
           </div>
           <div class="hp-kpi-card">
@@ -561,7 +570,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   </div>
                   <div class="hp-conv-stats hp-mono">
                     <span>{fmtTokens(s.totalTokens)} tok</span>
-                    <span class="hp-val-ok">{s.cacheHitRate}% cache</span>
+                    <span class="hp-val-ok">{s.cacheHitRate !== null ? `${s.cacheHitRate}% cache` : 'cache n/a'}</span>
                     <span>{s.turns}t / {s.toolCalls} tools</span>
                   </div>
                   <div class="hp-bar-bg" title={`Peak context: ${fmtTokens(s.peakContext)} (${peakPct}%)`}>

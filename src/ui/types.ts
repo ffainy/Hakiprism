@@ -24,12 +24,15 @@ export interface TimelinePoint {
   modelColor: string;
   inputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens?: number;
   contextTotal: number;
+  maxContextTokens?: number;
+  hasActualUsage?: boolean;
   deltaContext: number;
   outputTokens: number;
   thinkingOutputTokens: number;
   responseOutputTokens: number;
-  cacheHitRate: number;
+  cacheHitRate: number | null;
   ttftMs: number;
   streamingMs: number;
   totalModelMs: number;
@@ -77,11 +80,12 @@ export interface SessionDetailData {
   tokenStats?: {
     inputTokens: number;
     cacheReadTokens: number;
+    cacheWriteTokens?: number;
     outputTokens: number;
     thinkingOutputTokens: number;
     responseOutputTokens: number;
     totalTokens: number;
-    cacheHitRate: number;
+    cacheHitRate: number | null;
     cacheSavedTokens: number;
     costUsd: number;
   };
@@ -342,9 +346,10 @@ export interface OverviewSessionCard {
   maxContextTokens: number;
   inputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
   totalTokens: number;
-  cacheHitRate: number;
+  cacheHitRate: number | null;
   costUsd: number;
   activeMs: number;
 }
@@ -374,9 +379,10 @@ export interface OverviewData {
     toolCalls: number;
     inputTokens: number;
     cacheReadTokens: number;
+    cacheWriteTokens?: number;
     outputTokens: number;
     totalTokens: number;
-    cacheHitRate: number;
+    cacheHitRate: number | null;
     cacheSavedTokens: number;
     activeMs: number;
     costUsd: number;
@@ -387,6 +393,7 @@ export interface OverviewData {
     date: string;
     inputTokens: number;
     cacheReadTokens: number;
+    cacheWriteTokens?: number;
     outputTokens: number;
     calls: number;
     turns: number;
@@ -402,6 +409,7 @@ export interface OverviewData {
     calls: number;
     inputTokens: number;
     cacheReadTokens: number;
+    cacheWriteTokens?: number;
     outputTokens: number;
     costUsd: number;
   }>;

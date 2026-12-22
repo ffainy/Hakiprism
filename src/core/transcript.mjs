@@ -158,6 +158,7 @@ export function summarizeTranscriptFile(filePath) {
 
   let totalInputTokens = 0;
   let totalCacheReadTokens = 0;
+  let totalCacheWriteTokens = 0;
   let totalOutputTokens = 0;
   let peakContext = 0;
   let plannerCalls = 0;
@@ -206,6 +207,7 @@ export function summarizeTranscriptFile(filePath) {
         const b = (dailyBuckets[day] ||= {
           inputTokens: 0,
           cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           outputTokens: 0,
           calls: 0,
           turns: 0,
@@ -217,20 +219,25 @@ export function summarizeTranscriptFile(filePath) {
       plannerCalls += 1;
       const inTok = Number(obj.input_tokens || 0);
       const cacheTok = Number(obj.cache_read_tokens || 0);
+      const cacheWriteTok = Number(obj.cache_write_tokens ?? obj.cacheWriteTokens ?? 0);
       const outTok = Number(obj.output_tokens || 0);
-      const ctxSize = inTok + cacheTok;
+      const ctxSize = inTok + cacheTok + cacheWriteTok;
       if (ctxSize > peakContext) peakContext = ctxSize;
 
       totalInputTokens += inTok;
       totalCacheReadTokens += cacheTok;
+      totalCacheWriteTokens += cacheWriteTok;
       totalOutputTokens += outTok;
 
       const model = String(obj.model || 'unknown').trim() || 'unknown';
       lastModel = model;
+      const day = ts ? localDateKey(ts) : 'unknown';
       const cost = estimateCostUsd(model, {
         inputTokens: inTok,
         cacheReadTokens: cacheTok,
+        cacheWriteTokens: cacheWriteTok,
         outputTokens: outTok,
+        date: day !== 'unknown' ? day : '',
       });
       totalCostUsd += cost;
 
@@ -240,20 +247,22 @@ export function summarizeTranscriptFile(filePath) {
         calls: 0,
         inputTokens: 0,
         cacheReadTokens: 0,
+        cacheWriteTokens: 0,
         outputTokens: 0,
         costUsd: 0,
       });
       mRec.calls += 1;
       mRec.inputTokens += inTok;
       mRec.cacheReadTokens += cacheTok;
+      mRec.cacheWriteTokens += cacheWriteTok;
       mRec.outputTokens += outTok;
       mRec.costUsd = Math.round((mRec.costUsd + cost) * 10_000) / 10_000;
 
-      const day = ts ? localDateKey(ts) : 'unknown';
       if (day !== 'unknown') {
         const b = (dailyBuckets[day] ||= {
           inputTokens: 0,
           cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           outputTokens: 0,
           calls: 0,
           turns: 0,
@@ -261,6 +270,7 @@ export function summarizeTranscriptFile(filePath) {
         });
         b.inputTokens += inTok;
         b.cacheReadTokens += cacheTok;
+        b.cacheWriteTokens += cacheWriteTok;
         b.outputTokens += outTok;
         b.calls += 1;
         b.costUsd = Math.round((b.costUsd + cost) * 10_000) / 10_000;
@@ -309,8 +319,9 @@ export function summarizeTranscriptFile(filePath) {
     peakContext,
     totalInputTokens,
     totalCacheReadTokens,
+    totalCacheWriteTokens,
     totalOutputTokens,
-    totalTokens: totalInputTokens + totalCacheReadTokens + totalOutputTokens,
+    totalTokens: totalInputTokens + totalCacheReadTokens + totalCacheWriteTokens + totalOutputTokens,
     totalCostUsd: Math.round(totalCostUsd * 10_000) / 10_000,
     dailyBuckets,
     modelTotals,
@@ -431,7 +442,13 @@ export function parseConversationTranscript(conversationId, { preferFull = false
         model,
         inputTokens: Number(r.input_tokens || 0),
         cacheReadTokens: Number(r.cache_read_tokens || 0),
+        cacheWriteTokens: Number(r.cache_write_tokens ?? r.cacheWriteTokens ?? 0),
         outputTokens: Number(r.output_tokens || 0),
+        hasActualUsage:
+          r.input_tokens !== undefined ||
+          r.cache_read_tokens !== undefined ||
+          r.cache_write_tokens !== undefined ||
+          r.cacheWriteTokens !== undefined,
         thinking,
         reply,
         toolCalls,

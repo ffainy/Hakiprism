@@ -110,7 +110,7 @@ export function TimelineChart({
     if (overlay === 'ttft') return p.ttftMs;
     if (overlay === 'tps') return p.tps;
     if (overlay === 'duration') return p.totalModelMs;
-    if (overlay === 'cache') return p.cacheHitRate;
+    if (overlay === 'cache') return p.cacheHitRate ?? 0;
     return 0;
   };
   const overlayMax =

@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { extractActivity } from '../src/core/activity.mjs';
 import { HakiprismIndexStore } from '../src/core/index-db.mjs';
-import { parseGoDurationMs } from '../src/core/ls-client.mjs';
+import { fetchGeneratorMetadataFromList, parseGoDurationMs } from '../src/core/ls-client.mjs';
 import {
   classifyModel,
   estimateCostUsd,
@@ -214,6 +214,110 @@ test('transcript helpers and fixture parsing + activity aggregation', () => {
     assert.equal(activity.commandTotals.total, 1);
     assert.equal(activity.commandTotals.succeeded, 1);
   } finally {
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('cacheWriteTokens accounting, model-switch maxContextTokens, and aborted-tail fallback', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-step2-'));
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+  try {
+    const convId = 'step2-conv-001';
+    const logsDir = join(tmpRoot, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tp = join(logsDir, 'transcript.jsonl');
+    const lines = [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-12-22T02:00:00Z',
+        content: '<USER_REQUEST>Switch from Gemini to Claude</USER_REQUEST>',
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-22T02:00:02Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 10000,
+        cache_read_tokens: 30000,
+        output_tokens: 500,
+        content: 'Step 1 ok',
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-22T02:00:05Z',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 20000,
+        cache_read_tokens: 60000,
+        cache_write_tokens: 20000,
+        output_tokens: 800,
+        content: 'Step 2 on Claude with cache write',
+      },
+      {
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-22T02:00:08Z',
+        model: 'claude-sonnet-4-6',
+        content: '',
+      },
+    ];
+    writeFileSync(tp, lines.map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+    process.env.HAKIPRISM_AGY_ROOT = tmpRoot;
+
+    const rollup = summarizeTranscriptFile(tp);
+    assert.equal(rollup.totalCacheWriteTokens, 20000);
+    // Peak context on step 2 = 20k + 60k + 20k = 100k
+    assert.equal(rollup.peakContext, 100000);
+    assert.equal(rollup.totalTokens, 10000 + 30000 + 500 + 20000 + 60000 + 20000 + 800);
+
+    const lsMeta = fetchGeneratorMetadataFromList([
+      {
+        stepIndices: [1],
+        chatModel: {
+          responseModel: 'gemini-4-neon-high',
+          usage: { inputTokens: 10000, cacheReadTokens: 30000, outputTokens: 500 },
+          chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 40000, maxContextTokens: 1_000_000 } },
+        },
+      },
+      {
+        stepIndices: [2],
+        chatModel: {
+          responseModel: 'claude-sonnet-4-6',
+          usage: { inputTokens: 20000, cacheReadTokens: 60000, cacheWriteTokens: 20000, outputTokens: 800 },
+          chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 98000, maxContextTokens: 200_000 } },
+        },
+      },
+      {
+        // Aborted trailing attempt with only host pre-request estimate and no actual usage
+        stepIndices: [3],
+        chatModel: {
+          responseModel: 'claude-sonnet-4-6',
+          usage: {},
+          chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 180000, maxContextTokens: 200_000 } },
+        },
+      },
+    ]);
+
+    const detail = await handlePrismRoute(
+      'session.detail',
+      { conversationId: convId },
+      { store, lsMetaOverride: lsMeta },
+    );
+    assert.equal(detail.found, true);
+    // Must reflect current Claude 200K window (not stuck at prior Gemini 1M)
+    assert.equal(detail.contextStats.maxContextTokens, 200_000);
+    // Must fall back to step 2's actual 100k context instead of aborted step 3's 180k estimate
+    assert.equal(detail.contextStats.currentContextTokens, 100_000);
+    assert.equal(detail.contextStats.pressurePct, 50);
+    // Cache hit rate = (30k + 60k) / (10k + 30k + 20k + 60k + 20k) = 90k / 140k = 64.3%
+    assert.equal(detail.tokenStats.cacheWriteTokens, 20_000);
+    assert.equal(detail.tokenStats.cacheHitRate, 64.3);
+  } finally {
+    store.close();
     if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
     else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
     rmSync(tmpRoot, { recursive: true, force: true });

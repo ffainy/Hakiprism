@@ -89,7 +89,9 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         <section class="hp-card">
           <div class="hp-card-head">
             <h2>Token Stats</h2>
-            <span class="hp-pill tone-ok">{tok.cacheHitRate}% cache</span>
+            <span class="hp-pill tone-ok">
+              {tok.cacheHitRate !== null ? `${tok.cacheHitRate}% cache` : 'cache n/a'}
+            </span>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtTokens(tok.totalTokens)}</span>
@@ -100,6 +102,12 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               <dt>Uncached Input</dt>
               <dd>{fmtTokens(tok.inputTokens)}</dd>
             </div>
+            {(tok.cacheWriteTokens || 0) > 0 && (
+              <div class="hp-kv">
+                <dt>Cache Write</dt>
+                <dd>{fmtTokens(tok.cacheWriteTokens || 0)}</dd>
+              </div>
+            )}
             <div class="hp-kv">
               <dt>Cache Read Saved</dt>
               <dd class="hp-val-ok">{fmtTokens(tok.cacheSavedTokens)}</dd>

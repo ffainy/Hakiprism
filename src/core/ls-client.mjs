@@ -53,13 +53,19 @@ async function callLsRpc(method, body, timeoutMs = DEFAULT_TIMEOUT_MS) {
   }
 }
 
-export async function fetchGeneratorMetadata(conversationId) {
-  if (!conversationId) return null;
-  const json = await callLsRpc('GetCascadeTrajectoryGeneratorMetadata', {
-    cascadeId: conversationId,
-  });
-  const list = Array.isArray(json?.generatorMetadata) ? json.generatorMetadata : null;
-  if (!list) return null;
+export function parseTokenCount(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const n = Number(value.trim());
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+  return null;
+}
+
+export function fetchGeneratorMetadataFromList(list) {
+  if (!Array.isArray(list)) return null;
 
   const calls = [];
   const byStepIndex = new Map();
@@ -70,11 +76,19 @@ export async function fetchGeneratorMetadata(conversationId) {
     if (!cm) continue;
 
     const usage = cm.usage || {};
-    const inputTokens = Number(usage.inputTokens || 0);
-    const cacheReadTokens = Number(usage.cacheReadTokens || 0);
-    const outputTokens = Number(usage.outputTokens || 0);
-    const thinkingOutputTokens = Number(usage.thinkingOutputTokens || 0);
-    const responseOutputTokens = Number(usage.responseOutputTokens || 0);
+    const rawInput = parseTokenCount(usage.inputTokens);
+    const rawCacheRead = usage.cacheReadTokens === undefined ? (rawInput !== null ? 0 : null) : parseTokenCount(usage.cacheReadTokens);
+    const rawCacheWrite = usage.cacheWriteTokens === undefined ? (rawInput !== null ? 0 : null) : parseTokenCount(usage.cacheWriteTokens);
+    const rawOutput = parseTokenCount(usage.outputTokens);
+    const rawThinking = parseTokenCount(usage.thinkingOutputTokens);
+    const rawResponse = parseTokenCount(usage.responseOutputTokens);
+
+    const inputTokens = rawInput ?? 0;
+    const cacheReadTokens = rawCacheRead ?? 0;
+    const cacheWriteTokens = rawCacheWrite ?? 0;
+    const outputTokens = rawOutput ?? 0;
+    const thinkingOutputTokens = rawThinking ?? 0;
+    const responseOutputTokens = rawResponse ?? 0;
 
     const ttftMs = parseGoDurationMs(cm.timeToFirstToken);
     const streamingMs = parseGoDurationMs(cm.streamingDuration);
@@ -84,6 +98,15 @@ export async function fetchGeneratorMetadata(conversationId) {
         : 0;
 
     const ctxMeta = cm.chatStartMetadata?.contextWindowMetadata || {};
+    const estimatedTokensUsed = parseTokenCount(ctxMeta.estimatedTokensUsed) ?? 0;
+    const maxContextTokens = parseTokenCount(ctxMeta.maxContextTokens) ?? 0;
+    const actualPromptTokens =
+      rawInput !== null && rawCacheRead !== null && rawCacheWrite !== null
+        ? rawInput + rawCacheRead + rawCacheWrite
+        : null;
+    const hasActualUsage =
+      actualPromptTokens !== null && (actualPromptTokens > 0 || !(estimatedTokensUsed > 0));
+
     const stepIndices = Array.isArray(entry.stepIndices)
       ? entry.stepIndices.map((n) => Number(n)).filter((n) => Number.isFinite(n))
       : [];
@@ -94,17 +117,30 @@ export async function fetchGeneratorMetadata(conversationId) {
       primaryStepIndex: stepIndices[0] ?? -1,
       model: cm.responseModel || usage.model || cm.model || '',
       modelDisplayName: cm.modelDisplayName || cm.responseModel || '',
+      apiProvider: String(usage.apiProvider || ''),
+      responseId: String(usage.responseId || ''),
+      messageId: String(usage.messageId || ''),
+      createdAt: String(cm.chatStartMetadata?.createdAt || ''),
       inputTokens,
       cacheReadTokens,
+      cacheWriteTokens,
       outputTokens,
       thinkingOutputTokens,
       responseOutputTokens,
+      rawInputTokens: rawInput,
+      rawCacheReadTokens: rawCacheRead,
+      rawCacheWriteTokens: rawCacheWrite,
+      rawOutputTokens: rawOutput,
+      rawThinkingOutputTokens: rawThinking,
+      rawResponseOutputTokens: rawResponse,
+      actualPromptTokens,
+      hasActualUsage,
       ttftMs,
       streamingMs,
       totalModelMs: Math.round((ttftMs + streamingMs) * 10) / 10,
       tps,
-      estimatedTokensUsed: Number(ctxMeta.estimatedTokensUsed || 0),
-      maxContextTokens: Number(ctxMeta.maxContextTokens || 0),
+      estimatedTokensUsed,
+      maxContextTokens,
       checkpointIndex: Number(cm.chatStartMetadata?.checkpointIndex ?? -1),
       retryCount: Array.isArray(cm.retryInfos) ? Math.max(0, cm.retryInfos.length - 1) : 0,
     };
@@ -116,4 +152,14 @@ export async function fetchGeneratorMetadata(conversationId) {
   }
 
   return { calls, byStepIndex };
+}
+
+export async function fetchGeneratorMetadata(conversationId) {
+  if (!conversationId) return null;
+  const json = await callLsRpc('GetCascadeTrajectoryGeneratorMetadata', {
+    cascadeId: conversationId,
+  });
+  const list = Array.isArray(json?.generatorMetadata) ? json.generatorMetadata : null;
+  if (!list) return null;
+  return fetchGeneratorMetadataFromList(list);
 }

@@ -109,6 +109,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
 
   let kpiInput = 0;
   let kpiCacheRead = 0;
+  let kpiCacheWrite = 0;
   let kpiOutput = 0;
   let kpiCalls = 0;
   let kpiTurns = 0;
@@ -128,7 +129,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
     // Populate global heatmap from all sessions matching non-date filters
     for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
       const prev = heatmapMap.get(day) || { date: day, tokens: 0, calls: 0, turns: 0 };
-      prev.tokens += (b.inputTokens || 0) + (b.cacheReadTokens || 0) + (b.outputTokens || 0);
+      prev.tokens += (b.inputTokens || 0) + (b.cacheReadTokens || 0) + (b.cacheWriteTokens || 0) + (b.outputTokens || 0);
       prev.calls += b.calls || 0;
       prev.turns += b.turns || 0;
       heatmapMap.set(day, prev);
@@ -140,6 +141,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
     // Compute in-range daily bucket attribution
     let rangeInput = 0;
     let rangeCache = 0;
+    let rangeCacheWrite = 0;
     let rangeOutput = 0;
     let rangeCalls = 0;
     let rangeTurns = 0;
@@ -155,6 +157,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       matchedDate = true;
       rangeInput += b.inputTokens || 0;
       rangeCache += b.cacheReadTokens || 0;
+      rangeCacheWrite += b.cacheWriteTokens || 0;
       rangeOutput += b.outputTokens || 0;
       rangeCalls += b.calls || 0;
       rangeTurns += b.turns || 0;
@@ -183,6 +186,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
         date: day,
         inputTokens: 0,
         cacheReadTokens: 0,
+        cacheWriteTokens: 0,
         outputTokens: 0,
         calls: 0,
         turns: 0,
@@ -190,6 +194,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       };
       dRec.inputTokens += b.inputTokens || 0;
       dRec.cacheReadTokens += b.cacheReadTokens || 0;
+      dRec.cacheWriteTokens += b.cacheWriteTokens || 0;
       dRec.outputTokens += b.outputTokens || 0;
       dRec.calls += b.calls || 0;
       dRec.turns += b.turns || 0;
@@ -199,11 +204,12 @@ function buildOverview(params = {}, store = sharedIndexStore) {
 
     // Proportional scaling factor when a session spans across range boundary
     const totalAllTok = rollup.totalTokens || 1;
-    const rangeAllTok = rangeInput + rangeCache + rangeOutput;
+    const rangeAllTok = rangeInput + rangeCache + rangeCacheWrite + rangeOutput;
     const ratio = range === 'all' && !filterDate ? 1 : Math.min(1, rangeAllTok / totalAllTok);
 
     kpiInput += rangeInput;
     kpiCacheRead += rangeCache;
+    kpiCacheWrite += rangeCacheWrite;
     kpiOutput += rangeOutput;
     kpiCalls += rangeCalls;
     kpiTurns += rangeTurns;
@@ -224,12 +230,14 @@ function buildOverview(params = {}, store = sharedIndexStore) {
         calls: 0,
         inputTokens: 0,
         cacheReadTokens: 0,
+        cacheWriteTokens: 0,
         outputTokens: 0,
         costUsd: 0,
       };
       prev.calls += Math.max(1, Math.round((mData.calls || 0) * ratio));
       prev.inputTokens += Math.round((mData.inputTokens || 0) * ratio);
       prev.cacheReadTokens += Math.round((mData.cacheReadTokens || 0) * ratio);
+      prev.cacheWriteTokens += Math.round((mData.cacheWriteTokens || 0) * ratio);
       prev.outputTokens += Math.round((mData.outputTokens || 0) * ratio);
       prev.costUsd = Math.round((prev.costUsd + (mData.costUsd || 0) * ratio) * 10_000) / 10_000;
       modelMap.set(mName, prev);
@@ -259,7 +267,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
 
     const childCount = (summaries.childrenByParent.get(convId) || []).length;
     const modelInfo = classifyModel(rollup.lastModel);
-    const cacheDenom = rangeInput + rangeCache;
+    const cacheDenom = rangeInput + rangeCache + rangeCacheWrite;
 
     sessionCards.push({
       conversationId: convId,
@@ -283,9 +291,10 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       maxContextTokens: modelInfo.maxContextTokens,
       inputTokens: rangeInput,
       cacheReadTokens: rangeCache,
+      cacheWriteTokens: rangeCacheWrite,
       outputTokens: rangeOutput,
       totalTokens: rangeAllTok,
-      cacheHitRate: cacheDenom > 0 ? Math.round((rangeCache / cacheDenom) * 1000) / 10 : 0,
+      cacheHitRate: cacheDenom > 0 ? Math.round((rangeCache / cacheDenom) * 1000) / 10 : null,
       costUsd: Math.round(rangeCost * 10_000) / 10_000,
       activeMs: rollup.activeMs,
     });
@@ -297,8 +306,8 @@ function buildOverview(params = {}, store = sharedIndexStore) {
     return b.lastModifiedMs - a.lastModifiedMs;
   });
 
-  const totalPromptTokens = kpiInput + kpiCacheRead;
-  const cacheHitRate = totalPromptTokens > 0 ? Math.round((kpiCacheRead / totalPromptTokens) * 1000) / 10 : 0;
+  const totalPromptTokens = kpiInput + kpiCacheRead + kpiCacheWrite;
+  const cacheHitRate = totalPromptTokens > 0 ? Math.round((kpiCacheRead / totalPromptTokens) * 1000) / 10 : null;
 
   return {
     range,
@@ -319,8 +328,9 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       toolCalls: kpiToolCalls,
       inputTokens: kpiInput,
       cacheReadTokens: kpiCacheRead,
+      cacheWriteTokens: kpiCacheWrite,
       outputTokens: kpiOutput,
-      totalTokens: kpiInput + kpiCacheRead + kpiOutput,
+      totalTokens: kpiInput + kpiCacheRead + kpiCacheWrite + kpiOutput,
       cacheHitRate,
       cacheSavedTokens: kpiCacheRead,
       activeMs: kpiActiveMs,
@@ -331,7 +341,9 @@ function buildOverview(params = {}, store = sharedIndexStore) {
     dailySeries: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
     heatmap: [...heatmapMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
     models: [...modelMap.values()].sort(
-      (a, b) => b.inputTokens + b.cacheReadTokens + b.outputTokens - (a.inputTokens + a.cacheReadTokens + a.outputTokens),
+      (a, b) =>
+        b.inputTokens + b.cacheReadTokens + (b.cacheWriteTokens || 0) + b.outputTokens -
+        (a.inputTokens + a.cacheReadTokens + (a.cacheWriteTokens || 0) + a.outputTokens),
     ),
     topTools: [...toolMap.values()].sort((a, b) => b.count - a.count).slice(0, 20),
     topSkills: [...skillMap.values()].sort((a, b) => b.count - a.count).slice(0, 15),
@@ -351,7 +363,10 @@ function median(nums) {
   return valid.length % 2 === 1 ? valid[mid] : Math.round(((valid[mid - 1] + valid[mid]) / 2) * 10) / 10;
 }
 
-async function buildSessionDetail(conversationId, { store = sharedIndexStore, skipLs = false } = {}) {
+async function buildSessionDetail(
+  conversationId,
+  { store = sharedIndexStore, skipLs = false, lsMetaOverride = null } = {},
+) {
   const safeId = sanitizeConversationId(conversationId);
   if (!safeId) {
     const err = new Error('Invalid or missing conversationId');
@@ -372,7 +387,7 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
   }
 
   const [lsMeta, promptAudit] = await Promise.all([
-    skipLs ? Promise.resolve(null) : fetchGeneratorMetadata(safeId),
+    lsMetaOverride ? Promise.resolve(lsMetaOverride) : skipLs ? Promise.resolve(null) : fetchGeneratorMetadata(safeId),
     Promise.resolve(readLatestPromptAudit(safeId)),
   ]);
 
@@ -385,6 +400,7 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
 
   let totalInput = 0;
   let totalCacheRead = 0;
+  let totalCacheWrite = 0;
   let totalOutput = 0;
   let totalThinkingOut = 0;
   let totalResponseOut = 0;
@@ -394,7 +410,7 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
   let totalToolMs = 0;
   let totalCostUsd = 0;
   let peakContext = 0;
-  let maxContextTokens = 0;
+  let lastActualPoint = null;
   const ttfts = [];
   const tpsList = [];
   let mediaCount = 0;
@@ -463,19 +479,29 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
       });
     } else if (s.type === 'PLANNER_RESPONSE') {
       const lsCall = lsMeta?.byStepIndex.get(s.stepIndex) || null;
-      const inTok = lsCall?.inputTokens || s.inputTokens || 0;
-      const cacheTok = lsCall?.cacheReadTokens || s.cacheReadTokens || 0;
-      const outTok = lsCall?.outputTokens || s.outputTokens || 0;
-      const contextTotal = inTok + cacheTok;
+      const hasLsActual = Boolean(lsCall?.hasActualUsage);
+      const inTok = hasLsActual ? lsCall.inputTokens : (s.inputTokens || lsCall?.inputTokens || 0);
+      const cacheTok = hasLsActual ? lsCall.cacheReadTokens : (s.cacheReadTokens || lsCall?.cacheReadTokens || 0);
+      const cacheWriteTok = hasLsActual
+        ? lsCall.cacheWriteTokens
+        : (s.cacheWriteTokens || lsCall?.cacheWriteTokens || 0);
+      const outTok = lsCall?.rawOutputTokens !== null && lsCall?.rawOutputTokens !== undefined
+        ? lsCall.outputTokens
+        : (s.outputTokens || 0);
+
+      const actualPromptTotal = inTok + cacheTok + cacheWriteTok;
+      const hasActualUsage = hasLsActual || (Boolean(s.hasActualUsage) && actualPromptTotal > 0);
+      // Prefer API-reported prompt tokens; fall back to host pre-request estimate only when absent
+      const contextTotal = hasActualUsage
+        ? actualPromptTotal
+        : (lsCall?.estimatedTokensUsed > 0 ? lsCall.estimatedTokensUsed : actualPromptTotal);
       if (contextTotal > peakContext) peakContext = contextTotal;
 
       const modelSlug = s.model || lsCall?.model || parsed.lastModel || 'unknown';
       const modelInfo = classifyModel(modelSlug);
-      if (lsCall?.maxContextTokens && lsCall.maxContextTokens > maxContextTokens) {
-        maxContextTokens = lsCall.maxContextTokens;
-      } else if (!maxContextTokens) {
-        maxContextTokens = modelInfo.maxContextTokens;
-      }
+      // Always track the CURRENT request's active window capacity (never retain a larger prior model's limit)
+      const stepMaxContextTokens =
+        lsCall?.maxContextTokens > 0 ? lsCall.maxContextTokens : modelInfo.maxContextTokens;
 
       let thinkTok = 0;
       let respTok = 0;
@@ -497,6 +523,7 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
 
       totalInput += inTok;
       totalCacheRead += cacheTok;
+      totalCacheWrite += cacheWriteTok;
       totalOutput += outTok;
       totalThinkingOut += thinkTok;
       totalResponseOut += respTok;
@@ -514,7 +541,9 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
       totalCostUsd += estimateCostUsd(modelSlug, {
         inputTokens: inTok,
         cacheReadTokens: cacheTok,
+        cacheWriteTokens: cacheWriteTok,
         outputTokens: outTok,
+        date: s.createdMs > 0 ? localDateKey(s.createdMs) : '',
       });
 
       // Normalize the 6-band breakdown of current context window to match exact `contextTotal`
@@ -565,13 +594,14 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
         stepMilestones.push({ stepIndex: s.stepIndex, turn: s.turn, kind: 'checkpoint', label: `${deltaContext} tok` });
       }
 
-      const cacheHitRate = contextTotal > 0 ? Math.round((cacheTok / contextTotal) * 1000) / 10 : 0;
+      const cacheHitRate =
+        actualPromptTotal > 0 ? Math.round((cacheTok / actualPromptTotal) * 1000) / 10 : null;
       const toolSummary = s.toolCalls.map((tc) => tc.name).join(', ');
       const responsePreview = (s.reply || (toolSummary ? `Called: ${toolSummary}` : s.thinking || ''))
         .replace(/\s+/g, ' ')
         .slice(0, 150);
 
-      timeline.push({
+      const point = {
         callIndex: timeline.length,
         stepIndex: s.stepIndex,
         turn: s.turn,
@@ -581,7 +611,10 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
         modelColor: modelInfo.color,
         inputTokens: inTok,
         cacheReadTokens: cacheTok,
+        cacheWriteTokens: cacheWriteTok,
         contextTotal,
+        maxContextTokens: stepMaxContextTokens,
+        hasActualUsage,
         deltaContext,
         outputTokens: outTok,
         thinkingOutputTokens: thinkTok,
@@ -596,10 +629,12 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
         milestones: stepMilestones,
         summary: {
           user: turnUserText.get(s.turn) || lastUserSummary || '(no user prompt)',
-          inLabel: `${contextTotal.toLocaleString()} tok (${cacheHitRate}% cached, Δ${deltaContext >= 0 ? '+' : ''}${deltaContext.toLocaleString()})`,
+          inLabel: `${contextTotal.toLocaleString()} tok (${cacheHitRate !== null ? `${cacheHitRate}% cached` : 'cache n/a'}, Δ${deltaContext >= 0 ? '+' : ''}${deltaContext.toLocaleString()})`,
           response: responsePreview,
         },
-      });
+      };
+      timeline.push(point);
+      if (hasActualUsage) lastActualPoint = point;
 
       cumThinkingReplyTok += outTok;
       cumToolIoTok += s.estimatedToolCallTokens || 0;
@@ -607,12 +642,20 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
   }
 
   const latestPoint = timeline[timeline.length - 1] || null;
-  const currentContextTokens = latestPoint?.contextTotal || 0;
-  const finalMaxCtx = maxContextTokens || classifyModel(parsed.lastModel).maxContextTokens;
+  const isRunning = meta?.status === 'running';
+  // If a non-running conversation ends with an aborted/empty attempt without actual usage,
+  // retain the latest completed request's API-reported context instead of jumping to an estimate or zero.
+  const activeContextPoint =
+    latestPoint && !latestPoint.hasActualUsage && !isRunning && lastActualPoint
+      ? lastActualPoint
+      : latestPoint;
+
+  const currentContextTokens = activeContextPoint?.contextTotal || 0;
+  const finalMaxCtx = activeContextPoint?.maxContextTokens || classifyModel(parsed.lastModel).maxContextTokens;
   const pressurePct = finalMaxCtx > 0 ? Math.round((currentContextTokens / finalMaxCtx) * 1000) / 10 : 0;
-  const totalPromptSum = totalInput + totalCacheRead;
+  const totalPromptSum = totalInput + totalCacheRead + totalCacheWrite;
   const overallCacheHitRate =
-    totalPromptSum > 0 ? Math.round((totalCacheRead / totalPromptSum) * 1000) / 10 : 0;
+    totalPromptSum > 0 ? Math.round((totalCacheRead / totalPromptSum) * 1000) / 10 : null;
   const modelTotalMs = Math.round(totalTtftMs + totalStreamingMs);
   const gapMs = Math.max(0, activeMs - modelTotalMs - totalToolMs);
 
@@ -633,8 +676,8 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
       turns: parsed.turnCount,
       steps: parsed.stepCount,
       plannerCalls: timeline.length,
-      currentModel: latestPoint?.modelDisplayName || classifyModel(parsed.lastModel).displayName,
-      modelColor: latestPoint?.modelColor || classifyModel(parsed.lastModel).color,
+      currentModel: activeContextPoint?.modelDisplayName || classifyModel(parsed.lastModel).displayName,
+      modelColor: activeContextPoint?.modelColor || classifyModel(parsed.lastModel).color,
       modelSwitches: parsed.modelSwitches,
       currentContextTokens,
       peakContextTokens: peakContext,
@@ -651,10 +694,11 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
     tokenStats: {
       inputTokens: totalInput,
       cacheReadTokens: totalCacheRead,
+      cacheWriteTokens: totalCacheWrite,
       outputTokens: totalOutput,
       thinkingOutputTokens: totalThinkingOut,
       responseOutputTokens: totalResponseOut,
-      totalTokens: totalInput + totalCacheRead + totalOutput,
+      totalTokens: totalInput + totalCacheRead + totalCacheWrite + totalOutput,
       cacheHitRate: overallCacheHitRate,
       cacheSavedTokens: totalCacheRead,
       costUsd: Math.round(totalCostUsd * 10_000) / 10_000,
@@ -672,7 +716,7 @@ async function buildSessionDetail(conversationId, { store = sharedIndexStore, sk
       totalTokens: currentContextTokens,
       maxContextTokens: finalMaxCtx,
       pressurePct,
-      bands: latestPoint?.bands || {
+      bands: activeContextPoint?.bands || {
         system: fixedSysTok,
         tools: fixedToolsTok,
         user: 0,
@@ -985,6 +1029,7 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
       return buildSessionDetail(params.conversationId || context.conversationId, {
         store,
         skipLs: Boolean(params.skipLs),
+        lsMetaOverride: context.lsMetaOverride || null,
       });
 
     case 'session.steps':

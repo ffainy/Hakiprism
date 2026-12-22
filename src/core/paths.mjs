@@ -52,3 +52,35 @@ export function getAgyPaths() {
     },
   };
 }
+
+export function sanitizeConversationId(raw) {
+  const id = String(raw || '').trim();
+  if (!id || !/^[a-zA-Z0-9_-]{4,128}$/.test(id)) return null;
+  return id;
+}
+
+export function getConversationDbPath(conversationId) {
+  const safeId = sanitizeConversationId(conversationId);
+  if (!safeId) return null;
+  return join(resolveAgyRoot(), 'conversations', `${safeId}.db`);
+}
+
+export function getTranscriptPaths(conversationId) {
+  const safeId = sanitizeConversationId(conversationId);
+  if (!safeId) return { compact: null, full: null };
+  const logsDir = join(resolveAgyRoot(), 'brain', safeId, '.system_generated', 'logs');
+  return {
+    compact: join(logsDir, 'transcript.jsonl'),
+    full: join(logsDir, 'transcript_full.jsonl'),
+  };
+}
+
+export function getSwarmDir(conversationId) {
+  const safeId = sanitizeConversationId(conversationId);
+  if (!safeId) return null;
+  return join(resolveAgyRoot(), 'brain', safeId, '.system_generated', 'swarm');
+}
+
+export function getIndexDbPath() {
+  return join(resolvePluginDataDir(), 'hakiprism-index.db');
+}

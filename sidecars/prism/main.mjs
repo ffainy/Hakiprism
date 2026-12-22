@@ -166,7 +166,19 @@ export async function startSidecar({ enableWatchdog = true } = {}) {
         entry: 'sidecar-aux',
         conversationId: app.config.conversationId || null,
       });
-      return jsonResponse(payload);
+      const etag = computeEtag(payload);
+      if (typeof data?.ifNoneMatch === 'string' && data.ifNoneMatch === etag) {
+        return new Response(JSON.stringify({ unchanged: true, etag }), {
+          contentType: 'application/json; charset=utf-8',
+          status: 200,
+          headers: { ...NO_STORE_HEADERS, ETag: etag },
+        });
+      }
+      return new Response(JSON.stringify(payload), {
+        contentType: 'application/json; charset=utf-8',
+        status: 200,
+        headers: { ...NO_STORE_HEADERS, ETag: etag },
+      });
     } catch (err) {
       return jsonError(err, 400);
     }

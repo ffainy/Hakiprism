@@ -1,5 +1,19 @@
+/**
+ * Unified Hakiprism backend query service shared by both the Sidecar HTTP server
+ * and the MCP App `prism_query` app-only tool.
+ */
+
 import { createHash } from 'node:crypto';
-import { getAgyPaths, getPluginVersion, resolvePluginDataDir } from './paths.mjs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { buildSessionFleet, extractActivity } from './activity.mjs';
+import { sharedIndexStore } from './index-db.mjs';
+import { fetchGeneratorMetadata } from './ls-client.mjs';
+import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
+import { classifyModel, estimateCostUsd } from './pricing.mjs';
+import { readLatestPromptAudit } from './proto-wire.mjs';
+import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
+import { classifyToolName, localDateKey } from './transcript.mjs';
 
 let sqliteCheckCache = null;
 
@@ -14,15 +28,18 @@ async function isNodeSqliteAvailable() {
   return sqliteCheckCache;
 }
 
+export function computeEtag(payload) {
+  const hash = createHash('sha1').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
+  return `"hp-${hash}"`;
+}
+
 function buildPingPayload(params, context, sqliteAvailable) {
   const paths = getAgyPaths();
   const rssMb = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
   const conversationId =
-    typeof params?.conversationId === 'string' && params.conversationId.trim()
-      ? params.conversationId.trim()
-      : typeof context?.conversationId === 'string' && context.conversationId.trim()
-        ? context.conversationId.trim()
-        : null;
+    sanitizeConversationId(params?.conversationId) ||
+    sanitizeConversationId(context?.conversationId) ||
+    null;
 
   const workspaceUris = Array.isArray(params?.workspaceUris)
     ? params.workspaceUris.filter((u) => typeof u === 'string' && u.trim())
@@ -37,6 +54,7 @@ function buildPingPayload(params, context, sqliteAvailable) {
     nodeVersion: process.version,
     sqliteAvailable,
     rssMb,
+    lruSize: sharedIndexStore.getLruSize(),
     conversationId,
     workspaceUris,
     dataDir: resolvePluginDataDir(),
@@ -48,19 +66,975 @@ function buildPingPayload(params, context, sqliteAvailable) {
   };
 }
 
-export function computeEtag(payload) {
-  const hash = createHash('sha1').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
-  return `"hp-${hash}"`;
+function getDateCutoff(range) {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (range === 'today') return { minDateKey: localDateKey(startOfToday), minMs: startOfToday };
+  if (range === '7d') {
+    const ms = startOfToday - 6 * 86_400_000;
+    return { minDateKey: localDateKey(ms), minMs: ms };
+  }
+  if (range === '30d') {
+    const ms = startOfToday - 29 * 86_400_000;
+    return { minDateKey: localDateKey(ms), minMs: ms };
+  }
+  return { minDateKey: null, minMs: 0 };
+}
+
+function buildOverview(params = {}, store = sharedIndexStore) {
+  const range = ['today', '7d', '30d', 'all'].includes(params.range) ? params.range : '30d';
+  const filterDate = typeof params.date === 'string' && params.date.trim() ? params.date.trim() : null;
+  const filterTool = typeof params.tool === 'string' && params.tool.trim() ? params.tool.trim() : null;
+  const filterSkill = typeof params.skill === 'string' && params.skill.trim() ? params.skill.trim() : null;
+  const filterCmd = typeof params.command === 'string' && params.command.trim() ? params.command.trim() : null;
+  const filterWorkspace =
+    typeof params.workspace === 'string' && params.workspace.trim() ? params.workspace.trim() : null;
+  const query = typeof params.query === 'string' && params.query.trim() ? params.query.trim() : null;
+  const sortBy = ['recent', 'tokens', 'peak'].includes(params.sort) ? params.sort : 'recent';
+  const includeSubagents = Boolean(params.includeSubagents);
+
+  const { rollups, stats: syncStats } = store.syncIndex();
+  const summaries = listConversationSummaries();
+  const ftsMatches = query ? searchConversationsFts(query) : null;
+  const { minDateKey } = getDateCutoff(range);
+
+  // Build heatmap over last 16 weeks (112 days) regardless of narrow date filter so user can click any day
+  const heatmapMap = new Map();
+  const dailyMap = new Map();
+  const modelMap = new Map();
+  const toolMap = new Map();
+  const skillMap = new Map();
+  const cmdMap = new Map();
+  const workspaceSet = new Map();
+
+  let kpiInput = 0;
+  let kpiCacheRead = 0;
+  let kpiOutput = 0;
+  let kpiCalls = 0;
+  let kpiTurns = 0;
+  let kpiToolCalls = 0;
+  let kpiActiveMs = 0;
+  let kpiCostUsd = 0;
+  let kpiCheckpoints = 0;
+  let kpiErrors = 0;
+
+  const sessionCards = [];
+
+  for (const [convId, rollup] of rollups.entries()) {
+    const meta = summaries.byId.get(convId);
+    const isSubagent = Boolean(meta?.parentConversationId || (meta?.nestingDepth || 0) > 0);
+    if (isSubagent && !includeSubagents) continue;
+
+    // Populate global heatmap from all sessions matching non-date filters
+    for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
+      const prev = heatmapMap.get(day) || { date: day, tokens: 0, calls: 0, turns: 0 };
+      prev.tokens += (b.inputTokens || 0) + (b.cacheReadTokens || 0) + (b.outputTokens || 0);
+      prev.calls += b.calls || 0;
+      prev.turns += b.turns || 0;
+      heatmapMap.set(day, prev);
+    }
+
+    const wsName = meta?.workspaceName || 'Unknown Workspace';
+    workspaceSet.set(wsName, (workspaceSet.get(wsName) || 0) + 1);
+
+    // Compute in-range daily bucket attribution
+    let rangeInput = 0;
+    let rangeCache = 0;
+    let rangeOutput = 0;
+    let rangeCalls = 0;
+    let rangeTurns = 0;
+    let rangeCost = 0;
+    let matchedDate = false;
+
+    for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
+      if (filterDate) {
+        if (day !== filterDate) continue;
+      } else if (minDateKey && day < minDateKey) {
+        continue;
+      }
+      matchedDate = true;
+      rangeInput += b.inputTokens || 0;
+      rangeCache += b.cacheReadTokens || 0;
+      rangeOutput += b.outputTokens || 0;
+      rangeCalls += b.calls || 0;
+      rangeTurns += b.turns || 0;
+      rangeCost += b.costUsd || 0;
+    }
+
+    if (!matchedDate) continue;
+    if (filterWorkspace && wsName !== filterWorkspace) continue;
+    if (filterTool && !(rollup.toolTally && rollup.toolTally[filterTool] > 0)) continue;
+    if (filterSkill && !(rollup.skillTally && rollup.skillTally[filterSkill] > 0)) continue;
+    if (filterCmd && !(rollup.cmdTally && rollup.cmdTally[filterCmd] > 0)) continue;
+
+    if (query) {
+      const qLower = query.toLowerCase();
+      const titleHit = (meta?.title || '').toLowerCase().includes(qLower);
+      const wsHit = wsName.toLowerCase().includes(qLower);
+      const idHit = convId.toLowerCase().includes(qLower);
+      const ftsHit = ftsMatches ? ftsMatches.has(convId) : false;
+      if (!titleHit && !wsHit && !idHit && !ftsHit) continue;
+    }
+
+    // Aggregate daily trend bars for filtered sessions
+    for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
+      if (filterDate ? day !== filterDate : Boolean(minDateKey && day < minDateKey)) continue;
+      const dRec = dailyMap.get(day) || {
+        date: day,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        calls: 0,
+        turns: 0,
+        costUsd: 0,
+      };
+      dRec.inputTokens += b.inputTokens || 0;
+      dRec.cacheReadTokens += b.cacheReadTokens || 0;
+      dRec.outputTokens += b.outputTokens || 0;
+      dRec.calls += b.calls || 0;
+      dRec.turns += b.turns || 0;
+      dRec.costUsd = Math.round((dRec.costUsd + (b.costUsd || 0)) * 10_000) / 10_000;
+      dailyMap.set(day, dRec);
+    }
+
+    // Proportional scaling factor when a session spans across range boundary
+    const totalAllTok = rollup.totalTokens || 1;
+    const rangeAllTok = rangeInput + rangeCache + rangeOutput;
+    const ratio = range === 'all' && !filterDate ? 1 : Math.min(1, rangeAllTok / totalAllTok);
+
+    kpiInput += rangeInput;
+    kpiCacheRead += rangeCache;
+    kpiOutput += rangeOutput;
+    kpiCalls += rangeCalls;
+    kpiTurns += rangeTurns;
+    kpiToolCalls += Math.round((rollup.toolCallCount || 0) * ratio);
+    kpiActiveMs += Math.round((rollup.activeMs || 0) * ratio);
+    kpiCostUsd += rangeCost;
+    kpiCheckpoints += rollup.checkpointCount || 0;
+    kpiErrors += rollup.errorCount || 0;
+
+    for (const [mName, mData] of Object.entries(rollup.modelTotals || {})) {
+      const cls = classifyModel(mName);
+      const prev = modelMap.get(mName) || {
+        model: mName,
+        displayName: cls.displayName,
+        family: cls.id,
+        symbol: cls.symbol,
+        color: cls.color,
+        calls: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+      };
+      prev.calls += Math.max(1, Math.round((mData.calls || 0) * ratio));
+      prev.inputTokens += Math.round((mData.inputTokens || 0) * ratio);
+      prev.cacheReadTokens += Math.round((mData.cacheReadTokens || 0) * ratio);
+      prev.outputTokens += Math.round((mData.outputTokens || 0) * ratio);
+      prev.costUsd = Math.round((prev.costUsd + (mData.costUsd || 0) * ratio) * 10_000) / 10_000;
+      modelMap.set(mName, prev);
+    }
+
+    for (const [tName, cnt] of Object.entries(rollup.toolTally || {})) {
+      const cls = classifyToolName(tName);
+      const prev = toolMap.get(tName) || { name: tName, kind: cls.kind, server: cls.server, count: 0, sessions: 0 };
+      prev.count += cnt;
+      prev.sessions += 1;
+      toolMap.set(tName, prev);
+    }
+
+    for (const [sName, cnt] of Object.entries(rollup.skillTally || {})) {
+      const prev = skillMap.get(sName) || { name: sName, count: 0, sessions: 0 };
+      prev.count += cnt;
+      prev.sessions += 1;
+      skillMap.set(sName, prev);
+    }
+
+    for (const [cName, cnt] of Object.entries(rollup.cmdTally || {})) {
+      const prev = cmdMap.get(cName) || { name: cName, count: 0, sessions: 0 };
+      prev.count += cnt;
+      prev.sessions += 1;
+      cmdMap.set(cName, prev);
+    }
+
+    const childCount = (summaries.childrenByParent.get(convId) || []).length;
+    const modelInfo = classifyModel(rollup.lastModel);
+    const cacheDenom = rangeInput + rangeCache;
+
+    sessionCards.push({
+      conversationId: convId,
+      title: meta?.title || convId.slice(0, 8),
+      workspaceName: wsName,
+      workspacePath: meta?.workspacePath || '',
+      status: meta?.status || 'idle',
+      lastModifiedMs: meta?.lastModifiedMs || rollup.lastTs || rollup.mtimeMs,
+      lastModel: rollup.lastModel || '',
+      modelDisplayName: modelInfo.displayName,
+      modelFamily: modelInfo.id,
+      modelColor: modelInfo.color,
+      turns: rangeTurns || rollup.turnCount,
+      steps: rollup.stepCount,
+      calls: rangeCalls,
+      toolCalls: rollup.toolCallCount,
+      checkpoints: rollup.checkpointCount,
+      errors: rollup.errorCount,
+      subagentCount: childCount,
+      peakContext: rollup.peakContext,
+      maxContextTokens: modelInfo.maxContextTokens,
+      inputTokens: rangeInput,
+      cacheReadTokens: rangeCache,
+      outputTokens: rangeOutput,
+      totalTokens: rangeAllTok,
+      cacheHitRate: cacheDenom > 0 ? Math.round((rangeCache / cacheDenom) * 1000) / 10 : 0,
+      costUsd: Math.round(rangeCost * 10_000) / 10_000,
+      activeMs: rollup.activeMs,
+    });
+  }
+
+  sessionCards.sort((a, b) => {
+    if (sortBy === 'tokens') return b.totalTokens - a.totalTokens;
+    if (sortBy === 'peak') return b.peakContext - a.peakContext;
+    return b.lastModifiedMs - a.lastModifiedMs;
+  });
+
+  const totalPromptTokens = kpiInput + kpiCacheRead;
+  const cacheHitRate = totalPromptTokens > 0 ? Math.round((kpiCacheRead / totalPromptTokens) * 1000) / 10 : 0;
+
+  return {
+    range,
+    filters: {
+      date: filterDate,
+      tool: filterTool,
+      skill: filterSkill,
+      command: filterCmd,
+      workspace: filterWorkspace,
+      query,
+      sort: sortBy,
+    },
+    syncStats,
+    kpi: {
+      sessions: sessionCards.length,
+      turns: kpiTurns,
+      calls: kpiCalls,
+      toolCalls: kpiToolCalls,
+      inputTokens: kpiInput,
+      cacheReadTokens: kpiCacheRead,
+      outputTokens: kpiOutput,
+      totalTokens: kpiInput + kpiCacheRead + kpiOutput,
+      cacheHitRate,
+      cacheSavedTokens: kpiCacheRead,
+      activeMs: kpiActiveMs,
+      costUsd: Math.round(kpiCostUsd * 10_000) / 10_000,
+      checkpoints: kpiCheckpoints,
+      errors: kpiErrors,
+    },
+    dailySeries: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    heatmap: [...heatmapMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    models: [...modelMap.values()].sort(
+      (a, b) => b.inputTokens + b.cacheReadTokens + b.outputTokens - (a.inputTokens + a.cacheReadTokens + a.outputTokens),
+    ),
+    topTools: [...toolMap.values()].sort((a, b) => b.count - a.count).slice(0, 20),
+    topSkills: [...skillMap.values()].sort((a, b) => b.count - a.count).slice(0, 15),
+    topCommands: [...cmdMap.values()].sort((a, b) => b.count - a.count).slice(0, 15),
+    workspaces: [...workspaceSet.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count),
+    sessions: sessionCards.slice(0, 150),
+    totalMatchingSessions: sessionCards.length,
+  };
+}
+
+function median(nums) {
+  const valid = nums.filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  if (valid.length === 0) return 0;
+  const mid = Math.floor(valid.length / 2);
+  return valid.length % 2 === 1 ? valid[mid] : Math.round(((valid[mid - 1] + valid[mid]) / 2) * 10) / 10;
+}
+
+async function buildSessionDetail(conversationId, { store = sharedIndexStore, skipLs = false } = {}) {
+  const safeId = sanitizeConversationId(conversationId);
+  if (!safeId) {
+    const err = new Error('Invalid or missing conversationId');
+    err.status = 400;
+    throw err;
+  }
+
+  const summaries = listConversationSummaries();
+  const meta = summaries.byId.get(safeId) || null;
+  const parsed = store.getParsedTranscript(safeId, { preferFull: false });
+  if (!parsed) {
+    return {
+      found: false,
+      conversationId: safeId,
+      title: meta?.title || safeId.slice(0, 8),
+      reason: 'Transcript not yet written for this conversation',
+    };
+  }
+
+  const [lsMeta, promptAudit] = await Promise.all([
+    skipLs ? Promise.resolve(null) : fetchGeneratorMetadata(safeId),
+    Promise.resolve(readLatestPromptAudit(safeId)),
+  ]);
+
+  const activity = extractActivity(parsed);
+
+  // Build per-planner-step timeline points enriched with LS exact metrics
+  const timeline = [];
+  const milestones = [];
+  let prevContextTotal = 0;
+
+  let totalInput = 0;
+  let totalCacheRead = 0;
+  let totalOutput = 0;
+  let totalThinkingOut = 0;
+  let totalResponseOut = 0;
+  let hasExactSplit = false;
+  let totalTtftMs = 0;
+  let totalStreamingMs = 0;
+  let totalToolMs = 0;
+  let totalCostUsd = 0;
+  let peakContext = 0;
+  let maxContextTokens = 0;
+  const ttfts = [];
+  const tpsList = [];
+  let mediaCount = 0;
+  let activeMs = 0;
+  let prevTs = 0;
+
+  // Running cumulative estimates of context buckets (reset on CHECKPOINT)
+  let cumUserTok = 0;
+  let cumInjectedTok = 0;
+  let cumThinkingReplyTok = 0;
+  let cumToolIoTok = 0;
+  const fixedSysTok = promptAudit.available ? promptAudit.systemPromptTokens : 0;
+  const fixedToolsTok = promptAudit.available ? promptAudit.toolSchemaTokens : 0;
+
+  // Track latest user text per turn for step 3-line summary
+  const turnUserText = new Map();
+  let lastUserSummary = '';
+
+  const modelSwitchSet = new Map(parsed.modelSwitches.map((ms) => [ms.stepIndex, ms]));
+
+  for (let i = 0; i < parsed.steps.length; i += 1) {
+    const s = parsed.steps[i];
+    if (s.createdMs > 0) {
+      if (prevTs > 0 && s.createdMs > prevTs && s.createdMs - prevTs <= 5 * 60_000) {
+        activeMs += s.createdMs - prevTs;
+      }
+      prevTs = s.createdMs;
+    }
+
+    if (s.type === 'USER_INPUT') {
+      lastUserSummary = (s.userText || '').replace(/\s+/g, ' ').slice(0, 140);
+      turnUserText.set(s.turn, lastUserSummary);
+      cumUserTok += s.estimatedTokens || 0;
+      mediaCount += s.mediaCount || 0;
+    } else if (s.type === 'SYSTEM_MESSAGE') {
+      cumInjectedTok += s.estimatedTokens || 0;
+    } else if (s.type === 'GENERIC') {
+      cumToolIoTok += s.estimatedTokens || 0;
+      if (s.durationMs) totalToolMs += s.durationMs;
+      if (typeof s.exitCode === 'number' && s.exitCode !== 0) {
+        milestones.push({
+          stepIndex: s.stepIndex,
+          turn: s.turn,
+          kind: 'error',
+          label: `${s.toolName || 'cmd'} exit ${s.exitCode}`,
+        });
+      }
+    } else if (s.type === 'CHECKPOINT') {
+      milestones.push({
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        kind: 'checkpoint',
+        label: 'Context Compacted',
+      });
+      // Reset approximate running window buckets after compaction
+      cumUserTok = Math.round(cumUserTok * 0.25);
+      cumInjectedTok = s.estimatedTokens || 0;
+      cumThinkingReplyTok = 0;
+      cumToolIoTok = 0;
+    } else if (s.type === 'ERROR_MESSAGE') {
+      milestones.push({
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        kind: 'error',
+        label: (s.error || 'Error').slice(0, 60),
+      });
+    } else if (s.type === 'PLANNER_RESPONSE') {
+      const lsCall = lsMeta?.byStepIndex.get(s.stepIndex) || null;
+      const inTok = lsCall?.inputTokens || s.inputTokens || 0;
+      const cacheTok = lsCall?.cacheReadTokens || s.cacheReadTokens || 0;
+      const outTok = lsCall?.outputTokens || s.outputTokens || 0;
+      const contextTotal = inTok + cacheTok;
+      if (contextTotal > peakContext) peakContext = contextTotal;
+
+      const modelSlug = s.model || lsCall?.model || parsed.lastModel || 'unknown';
+      const modelInfo = classifyModel(modelSlug);
+      if (lsCall?.maxContextTokens && lsCall.maxContextTokens > maxContextTokens) {
+        maxContextTokens = lsCall.maxContextTokens;
+      } else if (!maxContextTokens) {
+        maxContextTokens = modelInfo.maxContextTokens;
+      }
+
+      let thinkTok = 0;
+      let respTok = 0;
+      if (lsCall && (lsCall.thinkingOutputTokens > 0 || lsCall.responseOutputTokens > 0)) {
+        thinkTok = lsCall.thinkingOutputTokens;
+        respTok = lsCall.responseOutputTokens;
+        hasExactSplit = true;
+      } else {
+        const estT = s.estimatedThinkingTokens || 0;
+        const estR = (s.estimatedReplyTokens || 0) + (s.estimatedToolCallTokens || 0);
+        const estSum = estT + estR;
+        if (estSum > 0 && outTok > 0) {
+          thinkTok = Math.round((estT / estSum) * outTok);
+          respTok = Math.max(0, outTok - thinkTok);
+        } else {
+          respTok = outTok;
+        }
+      }
+
+      totalInput += inTok;
+      totalCacheRead += cacheTok;
+      totalOutput += outTok;
+      totalThinkingOut += thinkTok;
+      totalResponseOut += respTok;
+
+      const ttftMs = lsCall?.ttftMs || 0;
+      const streamingMs = lsCall?.streamingMs || 0;
+      const tps = lsCall?.tps || 0;
+      if (ttftMs > 0) {
+        totalTtftMs += ttftMs;
+        ttfts.push(ttftMs);
+      }
+      if (streamingMs > 0) totalStreamingMs += streamingMs;
+      if (tps > 0) tpsList.push(tps);
+
+      totalCostUsd += estimateCostUsd(modelSlug, {
+        inputTokens: inTok,
+        cacheReadTokens: cacheTok,
+        outputTokens: outTok,
+      });
+
+      // Normalize the 6-band breakdown of current context window to match exact `contextTotal`
+      const rawBuckets = {
+        system: fixedSysTok,
+        tools: fixedToolsTok,
+        user: cumUserTok,
+        injected: cumInjectedTok,
+        assistant: cumThinkingReplyTok,
+        toolIo: cumToolIoTok,
+      };
+      const rawSum = Object.values(rawBuckets).reduce((a, b) => a + b, 0);
+      const scale = rawSum > 0 && contextTotal > 0 ? contextTotal / rawSum : 1;
+      const bands = {
+        system: Math.round(rawBuckets.system * scale),
+        tools: Math.round(rawBuckets.tools * scale),
+        user: Math.round(rawBuckets.user * scale),
+        injected: Math.round(rawBuckets.injected * scale),
+        assistant: Math.round(rawBuckets.assistant * scale),
+        toolIo: Math.round(rawBuckets.toolIo * scale),
+      };
+      // Fix rounding drift on the largest band so bands sum exactly to contextTotal
+      if (contextTotal > 0) {
+        const bandSum = Object.values(bands).reduce((a, b) => a + b, 0);
+        const diff = contextTotal - bandSum;
+        if (diff !== 0) {
+          const largestKey = Object.entries(bands).sort((a, b) => b[1] - a[1])[0][0];
+          bands[largestKey] = Math.max(0, bands[largestKey] + diff);
+        }
+      }
+
+      const deltaContext = timeline.length === 0 ? contextTotal : contextTotal - prevContextTotal;
+      prevContextTotal = contextTotal;
+
+      const stepMilestones = [];
+      if (modelSwitchSet.has(s.stepIndex)) {
+        const sw = modelSwitchSet.get(s.stepIndex);
+        const m = { stepIndex: s.stepIndex, turn: s.turn, kind: 'model', label: `→ ${classifyModel(sw.to).displayName}` };
+        milestones.push(m);
+        stepMilestones.push(m);
+      }
+      if (s.toolCalls.some((tc) => tc.name === 'invoke_subagent' || tc.name === 'swarm')) {
+        const m = { stepIndex: s.stepIndex, turn: s.turn, kind: 'subagent', label: 'Subagent / Swarm' };
+        milestones.push(m);
+        stepMilestones.push(m);
+      }
+      if (deltaContext < -5000) {
+        stepMilestones.push({ stepIndex: s.stepIndex, turn: s.turn, kind: 'checkpoint', label: `${deltaContext} tok` });
+      }
+
+      const cacheHitRate = contextTotal > 0 ? Math.round((cacheTok / contextTotal) * 1000) / 10 : 0;
+      const toolSummary = s.toolCalls.map((tc) => tc.name).join(', ');
+      const responsePreview = (s.reply || (toolSummary ? `Called: ${toolSummary}` : s.thinking || ''))
+        .replace(/\s+/g, ' ')
+        .slice(0, 150);
+
+      timeline.push({
+        callIndex: timeline.length,
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        createdAt: s.createdAt,
+        model: modelSlug,
+        modelDisplayName: lsCall?.modelDisplayName || modelInfo.displayName,
+        modelColor: modelInfo.color,
+        inputTokens: inTok,
+        cacheReadTokens: cacheTok,
+        contextTotal,
+        deltaContext,
+        outputTokens: outTok,
+        thinkingOutputTokens: thinkTok,
+        responseOutputTokens: respTok,
+        cacheHitRate,
+        ttftMs,
+        streamingMs,
+        totalModelMs: Math.round((ttftMs + streamingMs) * 10) / 10,
+        tps,
+        toolCalls: s.toolCalls.map((tc) => tc.name),
+        bands,
+        milestones: stepMilestones,
+        summary: {
+          user: turnUserText.get(s.turn) || lastUserSummary || '(no user prompt)',
+          inLabel: `${contextTotal.toLocaleString()} tok (${cacheHitRate}% cached, Δ${deltaContext >= 0 ? '+' : ''}${deltaContext.toLocaleString()})`,
+          response: responsePreview,
+        },
+      });
+
+      cumThinkingReplyTok += outTok;
+      cumToolIoTok += s.estimatedToolCallTokens || 0;
+    }
+  }
+
+  const latestPoint = timeline[timeline.length - 1] || null;
+  const currentContextTokens = latestPoint?.contextTotal || 0;
+  const finalMaxCtx = maxContextTokens || classifyModel(parsed.lastModel).maxContextTokens;
+  const pressurePct = finalMaxCtx > 0 ? Math.round((currentContextTokens / finalMaxCtx) * 1000) / 10 : 0;
+  const totalPromptSum = totalInput + totalCacheRead;
+  const overallCacheHitRate =
+    totalPromptSum > 0 ? Math.round((totalCacheRead / totalPromptSum) * 1000) / 10 : 0;
+  const modelTotalMs = Math.round(totalTtftMs + totalStreamingMs);
+  const gapMs = Math.max(0, activeMs - modelTotalMs - totalToolMs);
+
+  const subagentChildren = summaries.childrenByParent.get(safeId) || [];
+  const hasFamily = subagentChildren.length > 0 || Boolean(meta?.parentConversationId);
+
+  return {
+    found: true,
+    conversationId: safeId,
+    title: meta?.title || safeId.slice(0, 8),
+    workspaceName: meta?.workspaceName || 'No Workspace',
+    workspacePath: meta?.workspacePath || '',
+    status: meta?.status || 'idle',
+    lastModifiedMs: meta?.lastModifiedMs || parsed.mtimeMs,
+    lsEnriched: Boolean(lsMeta && lsMeta.calls.length > 0),
+    exactOutputSplit: hasExactSplit,
+    contextStats: {
+      turns: parsed.turnCount,
+      steps: parsed.stepCount,
+      plannerCalls: timeline.length,
+      currentModel: latestPoint?.modelDisplayName || classifyModel(parsed.lastModel).displayName,
+      modelColor: latestPoint?.modelColor || classifyModel(parsed.lastModel).color,
+      modelSwitches: parsed.modelSwitches,
+      currentContextTokens,
+      peakContextTokens: peakContext,
+      maxContextTokens: finalMaxCtx,
+      pressurePct,
+      mediaCount,
+      fileReads: activity.fileTotals.reads,
+      fileWrites: activity.fileTotals.writes + activity.fileTotals.edits,
+      fileSearches: activity.fileTotals.searches,
+      commandCount: activity.commandTotals.total,
+      hasFamily,
+      subagentCount: subagentChildren.length,
+    },
+    tokenStats: {
+      inputTokens: totalInput,
+      cacheReadTokens: totalCacheRead,
+      outputTokens: totalOutput,
+      thinkingOutputTokens: totalThinkingOut,
+      responseOutputTokens: totalResponseOut,
+      totalTokens: totalInput + totalCacheRead + totalOutput,
+      cacheHitRate: overallCacheHitRate,
+      cacheSavedTokens: totalCacheRead,
+      costUsd: Math.round(totalCostUsd * 10_000) / 10_000,
+    },
+    timingStats: {
+      activeMs,
+      ttftTotalMs: Math.round(totalTtftMs),
+      streamingTotalMs: Math.round(totalStreamingMs),
+      toolTotalMs: Math.round(totalToolMs),
+      gapMs: Math.round(gapMs),
+      medianTtftMs: median(ttfts),
+      medianTps: median(tpsList),
+    },
+    currentWindow: {
+      totalTokens: currentContextTokens,
+      maxContextTokens: finalMaxCtx,
+      pressurePct,
+      bands: latestPoint?.bands || {
+        system: fixedSysTok,
+        tools: fixedToolsTok,
+        user: 0,
+        injected: 0,
+        assistant: 0,
+        toolIo: 0,
+      },
+      approximate: true,
+    },
+    promptAuditSummary: {
+      available: promptAudit.available,
+      systemPromptTokens: promptAudit.systemPromptTokens || 0,
+      toolSchemaTokens: promptAudit.toolSchemaTokens || 0,
+      toolCount: promptAudit.toolCount || 0,
+    },
+    timeline,
+    milestones,
+  };
+}
+
+function buildSessionSteps(params = {}, store = sharedIndexStore) {
+  const safeId = sanitizeConversationId(params.conversationId);
+  if (!safeId) {
+    const err = new Error('Invalid or missing conversationId');
+    err.status = 400;
+    throw err;
+  }
+
+  const preferFull = Boolean(params.full);
+  const parsed = store.getParsedTranscript(safeId, { preferFull });
+  if (!parsed) {
+    return { found: false, conversationId: safeId, items: [], categories: {}, dnaSegments: [] };
+  }
+
+  const upToStep =
+    params.upToStep !== undefined && params.upToStep !== null && params.upToStep !== ''
+      ? Number(params.upToStep)
+      : null;
+  const page = Math.max(1, Number(params.page || 1));
+  const pageSize = Math.min(200, Math.max(20, Number(params.pageSize || 100)));
+  const categoryFilter = typeof params.category === 'string' && params.category ? params.category : 'all';
+  const search = typeof params.search === 'string' && params.search.trim() ? params.search.trim().toLowerCase() : '';
+
+  const filteredSteps =
+    upToStep !== null && Number.isFinite(upToStep)
+      ? parsed.steps.filter((s) => s.stepIndex <= upToStep)
+      : parsed.steps;
+
+  // Convert steps into unified browser items + DNA sequence
+  const allItems = [];
+  const categoryTotals = {
+    user: { count: 0, tokens: 0 },
+    injected: { count: 0, tokens: 0 },
+    skill: { count: 0, tokens: 0 },
+    assistant: { count: 0, tokens: 0 },
+    tool_result: { count: 0, tokens: 0 },
+    event: { count: 0, tokens: 0 },
+  };
+
+  for (const s of filteredSteps) {
+    if (s.type === 'USER_INPUT') {
+      const tok = s.estimatedTokens || 0;
+      categoryTotals.user.count += 1;
+      categoryTotals.user.tokens += tok;
+      allItems.push({
+        id: `step-${s.stepIndex}`,
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        category: 'user',
+        badge: `Turn ${s.turn}`,
+        title: (s.userText || '(empty user message)').replace(/\s+/g, ' ').slice(0, 120),
+        timestamp: s.createdAt,
+        tokens: tok,
+        preview: (s.userText || '').slice(0, 500),
+        hasMore: (s.content || '').length > 500,
+      });
+    } else if (s.type === 'SYSTEM_MESSAGE') {
+      const tok = s.estimatedTokens || 0;
+      categoryTotals.injected.count += 1;
+      categoryTotals.injected.tokens += tok;
+      allItems.push({
+        id: `step-${s.stepIndex}`,
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        category: 'injected',
+        badge: s.injectionLabel || 'System',
+        title: s.injectionLabel || 'System Message',
+        timestamp: s.createdAt,
+        tokens: tok,
+        preview: (s.content || '').slice(0, 500),
+        hasMore: (s.content || '').length > 500,
+      });
+    } else if (s.type === 'PLANNER_RESPONSE') {
+      const tok = s.outputTokens || (s.estimatedThinkingTokens + s.estimatedReplyTokens + s.estimatedToolCallTokens);
+      categoryTotals.assistant.count += 1;
+      categoryTotals.assistant.tokens += tok;
+      const toolNames = (s.toolCalls || []).map((tc) => tc.name);
+      allItems.push({
+        id: `step-${s.stepIndex}`,
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        category: 'assistant',
+        badge: s.model ? classifyModel(s.model).symbol : 'AI',
+        title: toolNames.length > 0 ? `Assistant · ${toolNames.join(', ')}` : 'Assistant Reply',
+        timestamp: s.createdAt,
+        tokens: tok,
+        model: s.model,
+        hasThinking: Boolean(s.thinking),
+        hasTools: toolNames.length > 0,
+        hasAnswer: Boolean(s.reply),
+        toolCalls: s.toolCalls.map((tc) => ({ name: tc.name, args: tc.args })),
+        thinkingPreview: (s.thinking || '').slice(0, 420),
+        preview: (s.reply || s.thinking || '').slice(0, 500),
+        hasMore: (s.reply || '').length > 500 || (s.thinking || '').length > 420,
+      });
+    } else if (s.type === 'GENERIC') {
+      const isSkill = Boolean(s.skillName);
+      const cat = isSkill ? 'skill' : 'tool_result';
+      const tok = s.estimatedTokens || 0;
+      categoryTotals[cat].count += 1;
+      categoryTotals[cat].tokens += tok;
+      allItems.push({
+        id: `step-${s.stepIndex}`,
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        category: cat,
+        badge: isSkill ? `Skill: ${s.skillName}` : s.toolName || 'tool',
+        title: isSkill
+          ? `Loaded Skill ${s.skillName}`
+          : s.toolName
+            ? `${s.toolName}${s.exitCode !== null ? ` (exit ${s.exitCode})` : ''}`
+            : `Tool Output #${s.stepIndex}`,
+        timestamp: s.createdAt,
+        tokens: tok,
+        toolName: s.toolName,
+        toolArgs: s.toolArgs,
+        durationMs: s.durationMs,
+        exitCode: s.exitCode,
+        preview: (s.content || '').slice(0, 500),
+        hasMore: (s.content || '').length > 500,
+      });
+    } else if (s.type === 'CHECKPOINT' || s.type === 'ERROR_MESSAGE') {
+      categoryTotals.event.count += 1;
+      allItems.push({
+        id: `step-${s.stepIndex}`,
+        stepIndex: s.stepIndex,
+        turn: s.turn,
+        category: 'event',
+        badge: s.type === 'CHECKPOINT' ? 'CHECKPOINT' : 'ERROR',
+        title: s.type === 'CHECKPOINT' ? 'Context Compaction Checkpoint' : (s.error || 'Error').slice(0, 120),
+        timestamp: s.createdAt,
+        tokens: s.estimatedTokens || 0,
+        preview: (s.content || s.error || '').slice(0, 500),
+        hasMore: false,
+      });
+    }
+  }
+
+  // DNA segments in exact reading order (capped to 400 segments cleanly)
+  const dnaSegments = allItems.map((it) => ({
+    id: it.id,
+    stepIndex: it.stepIndex,
+    turn: it.turn,
+    category: it.category,
+    label: it.title,
+    tokens: Math.max(1, it.tokens),
+  }));
+
+  // Compute step/turn delta compared to previous turn
+  const maxTurn = allItems.length > 0 ? allItems[allItems.length - 1].turn : 0;
+  const prevTurnTokens = allItems
+    .filter((it) => it.turn < maxTurn)
+    .reduce((sum, it) => sum + it.tokens, 0);
+  const currentTurnTokens = allItems
+    .filter((it) => it.turn === maxTurn)
+    .reduce((sum, it) => sum + it.tokens, 0);
+
+  let visible = allItems;
+  if (categoryFilter !== 'all') {
+    visible = visible.filter((it) => it.category === categoryFilter);
+  }
+  if (search) {
+    visible = visible.filter(
+      (it) =>
+        it.title.toLowerCase().includes(search) ||
+        it.badge.toLowerCase().includes(search) ||
+        it.preview.toLowerCase().includes(search),
+    );
+  }
+
+  // Reverse order optional (for DNA heavy hitters or newest first)
+  if (params.sort === 'largest') {
+    visible = [...visible].sort((a, b) => b.tokens - a.tokens);
+  } else if (params.sort === 'newest') {
+    visible = [...visible].reverse();
+  }
+
+  const totalItems = visible.length;
+  const start = (page - 1) * pageSize;
+  const pagedItems = visible.slice(start, start + pageSize);
+
+  return {
+    found: true,
+    conversationId: safeId,
+    upToStep,
+    page,
+    pageSize,
+    totalItems,
+    totalPages: Math.max(1, Math.ceil(totalItems / pageSize)),
+    maxTurn,
+    currentTurnDeltaTokens: currentTurnTokens,
+    previousTurnsTokens: prevTurnTokens,
+    categories: categoryTotals,
+    dnaSegments,
+    items: pagedItems,
+  };
+}
+
+function getStepFullContent(params = {}, store = sharedIndexStore) {
+  const safeId = sanitizeConversationId(params.conversationId);
+  const stepIndex = Number(params.stepIndex);
+  if (!safeId || !Number.isFinite(stepIndex)) {
+    const err = new Error('conversationId and stepIndex are required');
+    err.status = 400;
+    throw err;
+  }
+  const parsed = store.getParsedTranscript(safeId, { preferFull: true });
+  if (!parsed) return { found: false };
+  const step = parsed.steps.find((s) => s.stepIndex === stepIndex);
+  if (!step) return { found: false };
+
+  const MAX_CHARS = 80_000;
+  const clip = (str) => {
+    const s = String(str || '');
+    return s.length > MAX_CHARS ? `${s.slice(0, MAX_CHARS)}\n\n... [truncated at ${MAX_CHARS} chars]` : s;
+  };
+
+  return {
+    found: true,
+    stepIndex: step.stepIndex,
+    type: step.type,
+    turn: step.turn,
+    toolName: step.toolName || null,
+    toolArgs: step.toolArgs || null,
+    thinking: step.thinking ? clip(step.thinking) : null,
+    reply: step.reply ? clip(step.reply) : null,
+    content: step.content ? clip(step.content) : null,
+    error: step.error || null,
+  };
+}
+
+function readSafeFilePreview(params = {}) {
+  const rawPath = String(params.path || '').trim();
+  if (!rawPath) {
+    const err = new Error('path is required');
+    err.status = 400;
+    throw err;
+  }
+  const absPath = resolve(rawPath);
+  const lower = absPath.toLowerCase();
+  // Block obvious credential / secret paths
+  if (
+    lower.includes('\\.ssh\\') ||
+    lower.includes('/.ssh/') ||
+    lower.endsWith('.env') ||
+    lower.includes('.env.') ||
+    lower.endsWith('id_rsa') ||
+    lower.endsWith('id_ed25519') ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.key')
+  ) {
+    const err = new Error('Blocked sensitive file path from preview');
+    err.status = 403;
+    throw err;
+  }
+  if (!existsSync(absPath)) {
+    return { exists: false, path: absPath, content: '', truncated: false };
+  }
+  const st = statSync(absPath);
+  if (!st.isFile()) {
+    return { exists: false, path: absPath, content: '', truncated: false };
+  }
+  const maxBytes = 64 * 1024;
+  const buf = readFileSync(absPath);
+  const truncated = buf.length > maxBytes;
+  const slice = truncated ? buf.subarray(0, maxBytes) : buf;
+  return {
+    exists: true,
+    path: absPath,
+    sizeBytes: st.size,
+    truncated,
+    content: slice.toString('utf8'),
+  };
 }
 
 export async function handlePrismRoute(route, params = {}, context = {}) {
   const normalizedRoute = String(route || '').trim().replace(/^\/+/, '');
   const sqliteAvailable = await isNodeSqliteAvailable();
+  const store = context.store || sharedIndexStore;
 
   switch (normalizedRoute) {
     case 'ping':
     case 'health':
       return buildPingPayload(params, context, sqliteAvailable);
+
+    case 'overview':
+      return buildOverview(params, store);
+
+    case 'session.detail':
+      return buildSessionDetail(params.conversationId || context.conversationId, {
+        store,
+        skipLs: Boolean(params.skipLs),
+      });
+
+    case 'session.steps':
+      return buildSessionSteps(
+        { ...params, conversationId: params.conversationId || context.conversationId },
+        store,
+      );
+
+    case 'session.stepFull':
+      return getStepFullContent(
+        { ...params, conversationId: params.conversationId || context.conversationId },
+        store,
+      );
+
+    case 'session.promptAudit': {
+      const cid = sanitizeConversationId(params.conversationId || context.conversationId);
+      if (!cid) {
+        const err = new Error('Invalid or missing conversationId');
+        err.status = 400;
+        throw err;
+      }
+      return readLatestPromptAudit(cid);
+    }
+
+    case 'session.activity': {
+      const cid = sanitizeConversationId(params.conversationId || context.conversationId);
+      if (!cid) {
+        const err = new Error('Invalid or missing conversationId');
+        err.status = 400;
+        throw err;
+      }
+      const parsed = store.getParsedTranscript(cid, { preferFull: false });
+      return { conversationId: cid, ...extractActivity(parsed) };
+    }
+
+    case 'session.fleet': {
+      const cid = sanitizeConversationId(params.conversationId || context.conversationId);
+      if (!cid) {
+        const err = new Error('Invalid or missing conversationId');
+        err.status = 400;
+        throw err;
+      }
+      const { rollups } = store.syncIndex();
+      const summaries = listConversationSummaries();
+      return buildSessionFleet(cid, { summariesData: summaries, indexRollupById: rollups });
+    }
+
+    case 'file.preview':
+      return readSafeFilePreview(params);
+
     default: {
       const err = new Error(`Unknown Hakiprism route: ${normalizedRoute || '(empty)'}`);
       err.status = 404;

@@ -8,6 +8,8 @@
   "author": {
     "name": "farfaraway"
   },
+  "homepage": "https://github.com/ffainy/Hakiprism",
+  "repository": "https://github.com/ffainy/Hakiprism",
   "suggestedPrompts": [
     "/prism Show an inline context snapshot for this conversation",
     "Audit which rules and MCP tool schemas consume the most prompt tokens",

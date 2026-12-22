@@ -113,6 +113,8 @@ export interface SessionDetailData {
     maxContextTokens: number;
     pressurePct: number;
     bands: ContextBands;
+    source?: 'host' | 'estimate';
+    hostGroups?: Array<{ id: string; name: string; tokens: number }> | null;
     approximate: boolean;
   };
   promptAuditSummary?: {

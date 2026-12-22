@@ -8,7 +8,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildSessionFleet, extractActivity } from './activity.mjs';
 import { sharedIndexStore } from './index-db.mjs';
-import { fetchGeneratorMetadata } from './ls-client.mjs';
+import { fetchGeneratorMetadata, fetchStreamContextWindowUsage } from './ls-client.mjs';
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
 import { classifyModel, estimateCostUsd } from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
@@ -446,7 +446,7 @@ export function unionDurationMs(intervals) {
 
 async function buildSessionDetail(
   conversationId,
-  { store = sharedIndexStore, skipLs = false, lsMetaOverride = null, signal = null } = {},
+  { store = sharedIndexStore, skipLs = false, lsMetaOverride = null, hostContextOverride = null, signal = null } = {},
 ) {
   const safeId = sanitizeConversationId(conversationId);
   if (!safeId) {
@@ -467,12 +467,17 @@ async function buildSessionDetail(
     };
   }
 
-  const [lsMeta, promptAudit] = await Promise.all([
+  const [lsMeta, hostContextUsage, promptAudit] = await Promise.all([
     lsMetaOverride
       ? Promise.resolve(lsMetaOverride)
       : skipLs
         ? Promise.resolve(null)
         : fetchGeneratorMetadata(safeId, { signal }),
+    hostContextOverride
+      ? Promise.resolve(hostContextOverride)
+      : skipLs || lsMetaOverride
+        ? Promise.resolve(null)
+        : fetchStreamContextWindowUsage(safeId, { signal }),
     Promise.resolve(readLatestPromptAudit(safeId)),
   ]);
 
@@ -780,9 +785,47 @@ async function buildSessionDetail(
       ? lastActualPoint
       : latestPoint;
 
-  const currentContextTokens = activeContextPoint?.contextTotal || 0;
-  const finalMaxCtx = activeContextPoint?.maxContextTokens || classifyModel(parsed.lastModel).maxContextTokens;
+  const hasHostGroups = Boolean(hostContextUsage?.available && hostContextUsage.groups?.length > 0);
+  const currentContextTokens =
+    activeContextPoint?.contextTotal || (hasHostGroups ? hostContextUsage.usedTokens : 0);
+  const finalMaxCtx =
+    activeContextPoint?.maxContextTokens ||
+    (hasHostGroups && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : 0) ||
+    classifyModel(parsed.lastModel).maxContextTokens;
   const pressurePct = finalMaxCtx > 0 ? Math.round((currentContextTokens / finalMaxCtx) * 1000) / 10 : 0;
+
+  // Map authoritative host tokenGroups into the 6-band structure too so downstream views stay consistent
+  let resolvedBands = activeContextPoint?.bands || {
+    system: fixedSysTok,
+    tools: fixedToolsTok,
+    user: 0,
+    injected: 0,
+    assistant: 0,
+    toolIo: 0,
+  };
+  if (hasHostGroups) {
+    const gMap = new Map(hostContextUsage.groups.map((g) => [g.id, g.tokens]));
+    const chatTotal = (gMap.get('chatMessages') || 0) + (gMap.get('other') || 0);
+    const estChatSum =
+      (resolvedBands.user || 0) + (resolvedBands.assistant || 0) + (resolvedBands.toolIo || 0);
+    const userShare = estChatSum > 0 ? (resolvedBands.user || 0) / estChatSum : 0.35;
+    const asstShare = estChatSum > 0 ? (resolvedBands.assistant || 0) / estChatSum : 0.35;
+    const mappedUser = Math.round(chatTotal * userShare);
+    const mappedAsst = Math.round(chatTotal * asstShare);
+    const mappedToolIo = Math.max(0, chatTotal - mappedUser - mappedAsst);
+    resolvedBands = {
+      system: gMap.get('systemPrompt') || 0,
+      tools: (gMap.get('tools') || 0) + (gMap.get('mcpTools') || 0),
+      injected:
+        (gMap.get('rules') || 0) +
+        (gMap.get('skills') || 0) +
+        (gMap.get('plugins') || 0) +
+        (gMap.get('subagents') || 0),
+      user: mappedUser,
+      assistant: mappedAsst,
+      toolIo: mappedToolIo,
+    };
+  }
   const totalPromptSum = totalInput + totalCacheRead + totalCacheWrite;
   const overallCacheHitRate =
     totalPromptSum > 0 ? Math.round((totalCacheRead / totalPromptSum) * 1000) / 10 : null;
@@ -852,18 +895,17 @@ async function buildSessionDetail(
       timingReasons: rateSummary.timingReasons,
     },
     currentWindow: {
-      totalTokens: currentContextTokens,
-      maxContextTokens: finalMaxCtx,
-      pressurePct,
-      bands: activeContextPoint?.bands || {
-        system: fixedSysTok,
-        tools: fixedToolsTok,
-        user: 0,
-        injected: 0,
-        assistant: 0,
-        toolIo: 0,
-      },
-      approximate: true,
+      totalTokens: hasHostGroups ? hostContextUsage.usedTokens : currentContextTokens,
+      maxContextTokens:
+        hasHostGroups && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : finalMaxCtx,
+      pressurePct:
+        hasHostGroups && hostContextUsage.maxTokens > 0
+          ? Math.round((hostContextUsage.usedTokens / hostContextUsage.maxTokens) * 1000) / 10
+          : pressurePct,
+      bands: resolvedBands,
+      source: hasHostGroups ? 'host' : 'estimate',
+      hostGroups: hasHostGroups ? hostContextUsage.groups : null,
+      approximate: !hasHostGroups,
     },
     promptAuditSummary: {
       available: promptAudit.available,
@@ -1169,6 +1211,7 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         store,
         skipLs: Boolean(params.skipLs),
         lsMetaOverride: context.lsMetaOverride || null,
+        hostContextOverride: context.hostContextOverride || null,
         signal: context.signal || null,
       });
 

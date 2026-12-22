@@ -7,6 +7,18 @@ interface SessionStatsProps {
   onJumpTab: (tab: 'browser' | 'audit' | 'files' | 'commands' | 'fleet') => void;
 }
 
+const HOST_GROUP_STYLE: Record<string, { label: string; color: string }> = {
+  systemPrompt: { label: 'System Prompt', color: 'var(--prism-system)' },
+  tools: { label: 'Tools', color: 'var(--prism-tools)' },
+  mcpTools: { label: 'MCP Tools', color: 'oklch(0.75 0.14 195)' },
+  rules: { label: 'Rules', color: 'var(--prism-injected)' },
+  skills: { label: 'Skills', color: 'oklch(0.78 0.13 130)' },
+  plugins: { label: 'Plugins', color: 'oklch(0.76 0.12 245)' },
+  subagents: { label: 'Subagents', color: 'oklch(0.74 0.14 315)' },
+  chatMessages: { label: 'Chat Messages', color: 'var(--prism-user)' },
+  other: { label: 'Other', color: 'var(--prism-tool-io)' },
+};
+
 export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
   const [fillMode, setFillMode] = useState<'window' | 'relative'>('window');
   const ctx = data.contextStats;
@@ -168,10 +180,17 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         </section>
       </div>
 
-      {/* Six-Band Current Context Prism Bar */}
+      {/* Context Prism Bar (Host Exact tokenGroups when available, 6-band heuristic fallback) */}
       <section class="hp-card hp-prism-card">
         <div class="hp-card-head">
-          <h2>Current Context Prism <span class="hp-approx-tag">≈ aligned to {fmtTokens(win.totalTokens)} tok</span></h2>
+          <h2>
+            Current Context Prism{' '}
+            <span class="hp-approx-tag">
+              {win.source === 'host'
+                ? `Host Exact · ${fmtTokens(win.totalTokens)} tok`
+                : `≈ aligned to ${fmtTokens(win.totalTokens)} tok`}
+            </span>
+          </h2>
           <div class="hp-seg-group">
             <button
               type="button"
@@ -190,43 +209,61 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           </div>
         </div>
 
-        <div class="hp-prism-track">
-          <div class="hp-prism-fill">
-            {BAND_META.map((band) => {
-              const val = win.bands[band.key] || 0;
-              if (val <= 0) return null;
-              const pct = (val / barBase) * 100;
-              return (
-                <span
-                  key={band.key}
-                  style={{ width: `${Math.max(0.4, pct)}%`, background: band.color }}
-                  title={`${band.label}: ≈${fmtTokens(val)} tok (${win.totalTokens > 0 ? Math.round((val / win.totalTokens) * 1000) / 10 : 0}%)`}
-                />
-              );
-            })}
-          </div>
-          {fillMode === 'window' && (
-            <>
-              <span class="hp-warn-mark" style={{ left: '70%' }} title="70% context caution" />
-              <span class="hp-warn-mark danger" style={{ left: '85%' }} title="85% compaction zone" />
-            </>
-          )}
-        </div>
+        {(() => {
+          const segments =
+            win.source === 'host' && win.hostGroups && win.hostGroups.length > 0
+              ? win.hostGroups.map((g) => {
+                  const meta = HOST_GROUP_STYLE[g.id] || { label: g.name, color: 'var(--prism-tool-io)' };
+                  return { key: g.id, label: meta.label, color: meta.color, val: g.tokens, exact: true };
+                })
+              : BAND_META.map((band) => ({
+                  key: band.key,
+                  label: band.label,
+                  color: band.color,
+                  val: win.bands[band.key] || 0,
+                  exact: false,
+                }));
 
-        <div class="hp-legend">
-          {BAND_META.map((band) => {
-            const val = win.bands[band.key] || 0;
-            const share = win.totalTokens > 0 ? Math.round((val / win.totalTokens) * 1000) / 10 : 0;
-            return (
-              <span class="hp-legend-item" key={band.key}>
-                <span class="hp-swatch" style={{ background: band.color }} />
-                <span>{band.label}</span>
-                <strong class="hp-mono">{fmtTokens(val)}</strong>
-                <span class="hp-dim">({share}%)</span>
-              </span>
-            );
-          })}
-        </div>
+          return (
+            <>
+              <div class="hp-prism-track">
+                <div class="hp-prism-fill">
+                  {segments.map((seg) => {
+                    if (seg.val <= 0) return null;
+                    const pct = (seg.val / barBase) * 100;
+                    return (
+                      <span
+                        key={seg.key}
+                        style={{ width: `${Math.max(0.4, pct)}%`, background: seg.color }}
+                        title={`${seg.label}: ${seg.exact ? '' : '≈'}${fmtTokens(seg.val)} tok (${win.totalTokens > 0 ? Math.round((seg.val / win.totalTokens) * 1000) / 10 : 0}%)`}
+                      />
+                    );
+                  })}
+                </div>
+                {fillMode === 'window' && (
+                  <>
+                    <span class="hp-warn-mark" style={{ left: '70%' }} title="70% context caution" />
+                    <span class="hp-warn-mark danger" style={{ left: '85%' }} title="85% compaction zone" />
+                  </>
+                )}
+              </div>
+
+              <div class="hp-legend">
+                {segments.map((seg) => {
+                  const share = win.totalTokens > 0 ? Math.round((seg.val / win.totalTokens) * 1000) / 10 : 0;
+                  return (
+                    <span class="hp-legend-item" key={seg.key}>
+                      <span class="hp-swatch" style={{ background: seg.color }} />
+                      <span>{seg.label}</span>
+                      <strong class="hp-mono">{fmtTokens(seg.val)}</strong>
+                      <span class="hp-dim">({share}%)</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </>
+          );
+        })()}
       </section>
     </div>
   );

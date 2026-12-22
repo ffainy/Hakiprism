@@ -11,7 +11,9 @@ import {
   callLsRpc,
   fetchGeneratorMetadata,
   fetchGeneratorMetadataFromList,
+  fetchStreamContextWindowUsage,
   getLsClientDiagnostics,
+  normalizeHostContextUsage,
   parseGoDurationMs,
   resetLsClientState,
 } from '../src/core/ls-client.mjs';
@@ -648,6 +650,83 @@ test('LS client sends includeMessages=false, respects AbortSignal, byte cap, and
     else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
     if (prevCsrf === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN;
     else process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
+  }
+});
+
+test('StreamAgentStateUpdates Connect envelope decodes first-frame host tokenGroups and closes stream', async () => {
+  let reqContentType = '';
+  let decodedBody = null;
+  let streamClosedEarly = false;
+
+  const srv = createServer((req, res) => {
+    reqContentType = String(req.headers['content-type'] || '');
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      const len = raw.readUInt32BE(1);
+      decodedBody = JSON.parse(raw.subarray(5, 5 + len).toString('utf8'));
+
+      const frameJson = Buffer.from(
+        JSON.stringify({
+          update: {
+            contextWindowUsage: {
+              estimatedTokensUsed: 42000,
+              maxContextTokens: 200000,
+              tokenGroups: [
+                { type: 'TOKEN_TYPE_SYSTEM_PROMPT', name: 'System Prompt', numTokens: 8000 },
+                { type: 'TOKEN_TYPE_MCP_TOOLS', name: 'MCP Tools', numTokens: 4000 },
+                { type: 'TOKEN_TYPE_RULES', name: 'Rules', numTokens: 3000 },
+                { type: 'TOKEN_TYPE_CHAT_MESSAGES', name: 'Chat Messages', numTokens: 25000 },
+              ],
+            },
+          },
+        }),
+        'utf8',
+      );
+      const env = Buffer.allocUnsafe(5 + frameJson.length);
+      env[0] = 0;
+      env.writeUInt32BE(frameJson.length, 1);
+      frameJson.copy(env, 5);
+
+      res.writeHead(200, { 'Content-Type': 'application/connect+json' });
+      res.write(env);
+      // Keep stream open until client destroys it after 1st frame
+      res.on('close', () => {
+        streamClosedEarly = true;
+      });
+    });
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  try {
+    process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${port}`;
+    resetLsClientState();
+
+    const usage = await fetchStreamContextWindowUsage('conv-stream-1');
+    assert.equal(reqContentType, 'application/connect+json');
+    assert.equal(decodedBody.conversationId, 'conv-stream-1');
+    assert.equal(decodedBody.disableRehydration, true);
+    assert.equal(usage?.available, true);
+    assert.equal(usage?.usedTokens, 42000);
+    assert.equal(usage?.maxTokens, 200000);
+    // 42000 - (8000 + 4000 + 3000 + 25000) = 2000 unaccounted -> 'other'
+    const otherGroup = usage?.groups.find((g) => g.id === 'other');
+    assert.equal(otherGroup?.tokens, 2000);
+
+    // Wait a tick for close event
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(streamClosedEarly, true);
+
+    // Verify normalization directly on missing groups
+    assert.equal(normalizeHostContextUsage({}), null);
+  } finally {
+    resetLsClientState();
+    await new Promise((r) => srv.close(r));
+    if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
   }
 });
 

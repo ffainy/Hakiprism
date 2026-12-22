@@ -452,6 +452,281 @@ export function fetchGeneratorMetadataFromList(list) {
   return { calls, byStepIndex };
 }
 
+export const HOST_GROUP_IDS = new Map([
+  ['TOKEN_TYPE_CHAT_MESSAGES', 'chatMessages'],
+  ['chat messages', 'chatMessages'],
+  ['messages', 'chatMessages'],
+  ['TOKEN_TYPE_TOOLS', 'tools'],
+  ['tools', 'tools'],
+  ['system tools', 'tools'],
+  ['TOKEN_TYPE_SYSTEM_PROMPT', 'systemPrompt'],
+  ['system prompt', 'systemPrompt'],
+  ['TOKEN_TYPE_MCP_TOOLS', 'mcpTools'],
+  ['mcp tools', 'mcpTools'],
+  ['TOKEN_TYPE_SKILLS', 'skills'],
+  ['skills', 'skills'],
+  ['TOKEN_TYPE_RULES', 'rules'],
+  ['rules', 'rules'],
+  ['memory files', 'rules'],
+  ['TOKEN_TYPE_SUBAGENTS', 'subagents'],
+  ['subagents', 'subagents'],
+  ['custom agents', 'subagents'],
+  ['TOKEN_TYPE_PLUGINS', 'plugins'],
+  ['plugins', 'plugins'],
+]);
+
+export const HOST_GROUP_ORDER = [
+  'systemPrompt',
+  'tools',
+  'mcpTools',
+  'rules',
+  'skills',
+  'plugins',
+  'subagents',
+  'chatMessages',
+  'other',
+];
+
+function cleanLabel(value, max = 160) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, max);
+}
+
+/**
+ * Normalizes a first-frame `StreamAgentStateUpdates` contextWindowUsage payload
+ * into ordered authoritative host tokenGroups.
+ */
+export function normalizeHostContextUsage(input) {
+  const root =
+    input?.contextWindowUsage && typeof input.contextWindowUsage === 'object'
+      ? input.contextWindowUsage
+      : input?.update?.contextWindowUsage && typeof input.update.contextWindowUsage === 'object'
+        ? input.update.contextWindowUsage
+        : input;
+  if (!root || typeof root !== 'object' || Array.isArray(root)) return null;
+
+  const usedTokens = parseTokenCount(root.estimatedTokensUsed ?? root.usedTokens);
+  const rawMax = parseTokenCount(root.maxContextTokens ?? root.maxTokens);
+  const maxTokens = rawMax && rawMax > 0 ? rawMax : null;
+  if (usedTokens === null || !Array.isArray(root.tokenGroups)) return null;
+
+  const byId = new Map();
+  for (const raw of root.tokenGroups) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const type = cleanLabel(raw.type, 48);
+    const name = cleanLabel(raw.name, 64);
+    const id = HOST_GROUP_IDS.get(type) || HOST_GROUP_IDS.get(name.toLowerCase()) || 'other';
+    const tokens = parseTokenCount(raw.numTokens ?? raw.tokens);
+    if (tokens === null) continue;
+    const prev = byId.get(id);
+    byId.set(id, { id, name: prev?.name || name || id, tokens: (prev?.tokens || 0) + tokens });
+  }
+  if (byId.size === 0) return null;
+
+  const accounted = [...byId.values()].reduce((sum, g) => sum + g.tokens, 0);
+  if (usedTokens > accounted) {
+    const prevOther = byId.get('other');
+    byId.set('other', {
+      id: 'other',
+      name: prevOther?.name || 'Other',
+      tokens: (prevOther?.tokens || 0) + (usedTokens - accounted),
+    });
+  }
+
+  const groups = HOST_GROUP_ORDER.map((id) => byId.get(id)).filter((g) => g && g.tokens > 0);
+  if (groups.length === 0) return null;
+
+  return {
+    available: true,
+    source: 'StreamAgentStateUpdates',
+    usedTokens,
+    maxTokens,
+    groups,
+  };
+}
+
+/**
+ * One-shot Connect server-streaming reader for `StreamAgentStateUpdates`.
+ * Destroys the HTTP stream immediately after reading the first `contextWindowUsage` frame.
+ * Fails soft (returns null) on 403/404/timeout without poisoning the LS endpoint state.
+ */
+export async function fetchStreamContextWindowUsage(
+  conversationId,
+  { timeoutMs = 4_000, maxFrameBytes = 8 * 1024 * 1024, signal = null } = {},
+) {
+  const id = typeof conversationId === 'string' ? conversationId.trim() : '';
+  if (!id || signal?.aborted) return null;
+
+  const { baseUrl, csrf } = getLsEndpointConfig();
+  syncEndpointScope(baseUrl, csrf);
+
+  const now = Date.now();
+  if (now < LS_STATE.retryAt) return null;
+  if (now < (LS_STATE.restrictedUntil.get('StreamAgentStateUpdates') || 0)) return null;
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(`${baseUrl}${SERVICE_PREFIX}StreamAgentStateUpdates`);
+  } catch {
+    return null;
+  }
+
+  const jsonBytes = Buffer.from(
+    JSON.stringify({
+      conversationId: id,
+      initialStepsPageBounds: { startIndex: 0, endIndex: 1 },
+      trajectoryVerbosity: 1,
+      disableRehydration: true,
+    }),
+    'utf8',
+  );
+  const envelope = Buffer.allocUnsafe(5 + jsonBytes.length);
+  envelope[0] = 0; // uncompressed Connect JSON frame
+  envelope.writeUInt32BE(jsonBytes.length, 1);
+  jsonBytes.copy(envelope, 5);
+
+  const requester = parsedUrl.protocol === 'https:' ? httpsRequest : httpRequest;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let resRef = null;
+    let reqRef = null;
+    let deadlineTimer = null;
+
+    let headerBuf = Buffer.alloc(0);
+    let frameFlags = null;
+    let frameRemaining = 0;
+    let frameChunks = [];
+    let framesRead = 0;
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      try {
+        resRef?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        reqRef?.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(value);
+    };
+
+    const onAbort = () => finish(null);
+    if (signal) {
+      if (signal.aborted) {
+        finish(null);
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const headers = {
+      'Content-Type': 'application/connect+json',
+      'Connect-Protocol-Version': '1',
+      'Content-Length': envelope.length,
+    };
+    if (csrf) headers['x-codeium-csrf-token'] = csrf;
+
+    reqRef = requester(
+      {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: 'POST',
+        agent: false,
+        headers,
+      },
+      (res) => {
+        resRef = res;
+        if (settled) {
+          res.destroy();
+          return;
+        }
+        const status = res.statusCode || 0;
+        if (status !== 200) {
+          res.resume();
+          if (status === 403) {
+            LS_STATE.restrictedUntil.set(
+              'StreamAgentStateUpdates',
+              Date.now() + RESTRICTED_METHOD_COOLDOWN_MS,
+            );
+          }
+          finish(null);
+          return;
+        }
+
+        res.on('error', () => finish(null));
+        res.on('data', (chunk) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          let pos = 0;
+          while (pos < buf.length && !settled) {
+            if (frameFlags === null) {
+              const need = 5 - headerBuf.length;
+              const take = Math.min(need, buf.length - pos);
+              headerBuf = headerBuf.length
+                ? Buffer.concat([headerBuf, buf.subarray(pos, pos + take)])
+                : Buffer.from(buf.subarray(pos, pos + take));
+              pos += take;
+              if (headerBuf.length < 5) break;
+              frameFlags = headerBuf[0];
+              frameRemaining = headerBuf.readUInt32BE(1);
+              headerBuf = Buffer.alloc(0);
+              // Reject compressed/end-of-stream/oversized frames cleanly
+              if ((frameFlags & 0x03) !== 0 || frameRemaining === 0 || frameRemaining > maxFrameBytes) {
+                finish(null);
+                return;
+              }
+              frameChunks = [];
+            }
+
+            const take = Math.min(frameRemaining, buf.length - pos);
+            frameChunks.push(buf.subarray(pos, pos + take));
+            pos += take;
+            frameRemaining -= take;
+
+            if (frameRemaining === 0) {
+              framesRead += 1;
+              const rawFrame = Buffer.concat(frameChunks).toString('utf8');
+              frameFlags = null;
+              frameChunks = [];
+              try {
+                const parsed = JSON.parse(rawFrame);
+                const normalized = normalizeHostContextUsage(parsed);
+                if (normalized) {
+                  noteEndpointHealthy();
+                  finish(normalized);
+                  return;
+                }
+              } catch {
+                finish(null);
+                return;
+              }
+              if (framesRead >= 2) {
+                finish(null);
+                return;
+              }
+            }
+          }
+        });
+        res.on('end', () => finish(null));
+      },
+    );
+
+    reqRef.on('error', () => finish(null));
+    reqRef.setTimeout(timeoutMs, () => finish(null));
+    deadlineTimer = setTimeout(() => finish(null), timeoutMs);
+    deadlineTimer.unref?.();
+    reqRef.end(envelope);
+  });
+}
+
 export async function fetchGeneratorMetadata(conversationId, { signal = null } = {}) {
   if (!conversationId) return null;
   const json = await callLsRpc(

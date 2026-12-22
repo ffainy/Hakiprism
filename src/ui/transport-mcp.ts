@@ -7,7 +7,7 @@ import { applyHakiauraThemeVars, isHakiauraThemeVarsMessage } from './theme-sync
 import type { InvokeOptions, PingPayload, PrismTransport, TransportState } from './transport-types';
 
 export function createMcpTransport(): PrismTransport {
-  const app = new App({ name: 'Hakiprism', version: '0.1.0' }, {});
+  const app = new App({ name: 'Hakiprism', version: '1.0.0' }, {});
 
   let state: TransportState = {
     mode: 'mcp-global',

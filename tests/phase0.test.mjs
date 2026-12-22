@@ -185,5 +185,5 @@ test('MCP server stdio subprocess responds cleanly over stdin/stdout', async () 
   const lines = stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].result.serverInfo.name, 'hakiprism-prism');
-  assert.equal(lines[1].result.tools.length, 2);
+  assert.equal(lines[1].result.tools.length, 3);
 });

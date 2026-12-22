@@ -69,6 +69,26 @@ const TOOLS = [
     },
   },
   {
+    name: 'prism_snapshot',
+    title: 'Context Prism Snapshot',
+    description: 'Render an inline context prism snapshot card inside the current chat for a conversation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: {
+          type: 'string',
+          description: 'Conversation ID to inspect inline.',
+        },
+      },
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: {
+        resourceUri: APP_RESOURCE_URI,
+      },
+    },
+  },
+  {
     name: 'prism_query',
     title: 'Hakiprism Query',
     description: 'Internal app-only query dispatcher for Hakiprism UI.',
@@ -226,6 +246,33 @@ export async function handleJsonRpcMessage(msg) {
               },
             ],
             structuredContent: payload,
+            isError: false,
+          },
+        };
+      }
+
+      if (toolName === 'prism_snapshot') {
+        const cid = typeof args.conversationId === 'string' && args.conversationId.trim()
+          ? args.conversationId.trim()
+          : null;
+        const payload = cid
+          ? await handlePrismRoute('session.detail', { conversationId: cid }, { entry: 'mcp-inline' })
+          : await handlePrismRoute('ping', args, { entry: 'mcp-inline' });
+        const summaryText =
+          cid && payload?.found && payload?.contextStats && payload?.tokenStats
+            ? `Context: ${payload.contextStats.currentContextTokens.toLocaleString()} / ${payload.contextStats.maxContextTokens.toLocaleString()} tok (${payload.contextStats.pressurePct}%), Cache Hit ${payload.tokenStats.cacheHitRate}%, ${payload.contextStats.turns} turns.`
+            : 'Opened Hakiprism inline context view.';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: summaryText }],
+            structuredContent: {
+              ok: true,
+              conversationId: cid,
+              entry: 'mcp-inline',
+              snapshot: payload,
+            },
             isError: false,
           },
         };

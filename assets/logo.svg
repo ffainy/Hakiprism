@@ -1,35 +1,83 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <defs>
-    <linearGradient id="bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#171b2e"/>
-      <stop offset="100%" stop-color="#101815"/>
+    <linearGradient id="hp-bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#132638"/>
+      <stop offset="55%" stop-color="#0d1824"/>
+      <stop offset="100%" stop-color="#080e16"/>
     </linearGradient>
-    <linearGradient id="prismFace" x1="64" y1="24" x2="64" y2="100" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8b7dff" stop-opacity="0.34"/>
-      <stop offset="55%" stop-color="#58b8ff" stop-opacity="0.20"/>
-      <stop offset="100%" stop-color="#57b885" stop-opacity="0.28"/>
+    <linearGradient id="hp-rim" x1="20" y1="20" x2="236" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9" stop-opacity="0.80"/>
+      <stop offset="50%" stop-color="#22455e" stop-opacity="0.60"/>
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0.78"/>
     </linearGradient>
-    <linearGradient id="prismStroke" x1="30" y1="98" x2="98" y2="28" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#57b885"/>
-      <stop offset="50%" stop-color="#69b7ff"/>
-      <stop offset="100%" stop-color="#a78bfa"/>
+    <radialGradient id="hp-aura" cx="50%" cy="52%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="65%" stop-color="#0284c7" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0d1824" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hp-fl" x1="66" y1="54" x2="126" y2="164" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8fbff"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
     </linearGradient>
-    <linearGradient id="starGrad" x1="86" y1="22" x2="106" y2="42" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#c4b5fd"/>
-      <stop offset="100%" stop-color="#67e8f9"/>
+    <linearGradient id="hp-fr" x1="124" y1="54" x2="192" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#1d5b8c"/>
     </linearGradient>
+    <linearGradient id="hp-fb" x1="56" y1="188" x2="192" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e4d73"/>
+      <stop offset="100%" stop-color="#0f2c47"/>
+    </linearGradient>
+    <linearGradient id="hp-ob" x1="34" y1="140" x2="222" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9" stop-opacity="0.12"/>
+      <stop offset="50%" stop-color="#7dd3fc" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="hp-in" x1="26" y1="154" x2="90" y2="132" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f7ff" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="hp-r1" x1="154" y1="112" x2="224" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8b4fe"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0.25"/>
+    </linearGradient>
+    <linearGradient id="hp-r2" x1="160" y1="126" x2="228" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="hp-r3" x1="166" y1="140" x2="226" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="hp-r4" x1="170" y1="154" x2="220" y2="178" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.28"/>
+    </linearGradient>
+    <filter id="hp-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.6" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
-  <rect x="10" y="10" width="108" height="108" rx="26" fill="url(#bg)" stroke="url(#prismStroke)" stroke-opacity="0.35" stroke-width="2"/>
-  <!-- Incoming beam -->
-  <line x1="18" y1="74" x2="47" y2="62" stroke="#e2e8f0" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.9"/>
-  <!-- Dispersed spectrum rays -->
-  <line x1="77" y1="58" x2="109" y2="50" stroke="#c084fc" stroke-width="3" stroke-linecap="round"/>
-  <line x1="80" y1="64" x2="110" y2="64" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"/>
-  <line x1="82" y1="70" x2="109" y2="78" stroke="#57b885" stroke-width="3" stroke-linecap="round"/>
-  <line x1="84" y1="76" x2="106" y2="91" stroke="#f5b971" stroke-width="3" stroke-linecap="round"/>
-  <!-- Prism crystal -->
-  <polygon points="62,27 94,95 30,95" fill="url(#prismFace)" stroke="url(#prismStroke)" stroke-width="3.5" stroke-linejoin="round"/>
-  <line x1="62" y1="27" x2="54" y2="95" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
-  <!-- Haki* four-point star accent -->
-  <path d="M96 22 L99 30 L107 33 L99 36 L96 44 L93 36 L85 33 L93 30 Z" fill="url(#starGrad)"/>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#hp-bg)" stroke="url(#hp-rim)" stroke-width="2.5"/>
+  <circle cx="128" cy="128" r="88" fill="url(#hp-aura)"/>
+  <path d="M 34 136 A 94 28 0 0 1 222 136" transform="rotate(-24 128 136)" stroke="url(#hp-ob)" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M 28 156 L 92 131" stroke="url(#hp-in)" stroke-width="5.5" stroke-linecap="round"/>
+  <g filter="url(#hp-glow)">
+    <path d="M 152 114 L 222 88" stroke="url(#hp-r1)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M 158 127 L 226 118" stroke="url(#hp-r2)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M 164 140 L 225 148" stroke="url(#hp-r3)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M 170 153 L 218 178" stroke="url(#hp-r4)" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <path d="M 122 50 L 122 146 L 54 190 Z" fill="url(#hp-fl)"/>
+  <path d="M 122 50 L 190 190 L 122 146 Z" fill="url(#hp-fr)"/>
+  <path d="M 54 190 L 122 146 L 190 190 Z" fill="url(#hp-fb)"/>
+  <path d="M 122 50 L 190 190 L 54 190 Z" stroke="#bae6fd" stroke-opacity="0.62" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M 122 50 L 122 146 M 54 190 L 122 146 L 190 190" stroke="#e0f7ff" stroke-opacity="0.32" stroke-width="1.3"/>
+  <g filter="url(#hp-glow)">
+    <path d="M 122 116 C 122 130 130 138 144 138 C 130 138 122 146 122 160 C 122 146 114 138 100 138 C 114 138 122 130 122 116 Z" fill="#ffffff"/>
+  </g>
+  <path d="M 192 56 C 192 63 197 68 204 68 C 197 68 192 73 192 80 C 192 73 187 68 180 68 C 187 68 192 63 192 56 Z" fill="#fde68a"/>
+  <circle cx="58" cy="78" r="3.6" fill="#67e8f9" opacity="0.88"/>
 </svg>

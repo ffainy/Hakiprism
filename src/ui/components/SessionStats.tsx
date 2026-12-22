@@ -128,6 +128,15 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               <dt>Output ({data.exactOutputSplit ? 'exact' : '≈'})</dt>
               <dd>{fmtTokens(tok.outputTokens)} ({thinkRatio}% think / {respRatio}% reply)</dd>
             </div>
+            {data.delegatedTotals && data.delegatedTotals.subagents.count > 0 && (
+              <div class="hp-kv">
+                <dt>Task + {data.delegatedTotals.subagents.count} Subagents</dt>
+                <dd>
+                  {fmtTokens(data.delegatedTotals.combined.totalTokens)} tok (≈
+                  {fmtUsd(data.delegatedTotals.combined.costUsd)})
+                </dd>
+              </div>
+            )}
           </dl>
           <div class="hp-split-bar" title={`Thinking: ${fmtTokens(tok.thinkingOutputTokens)} | Response: ${fmtTokens(tok.responseOutputTokens)}`}>
             <span style={{ width: `${thinkRatio}%`, background: 'var(--prism-thinking)' }} />

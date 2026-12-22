@@ -357,6 +357,92 @@ export function readSwarmState(conversationId) {
   };
 }
 
+const MAX_DELEGATED_DESCENDANTS = 128;
+
+function emptyUsageTotals() {
+  return {
+    totalTokens: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    toolCallCount: 0,
+  };
+}
+
+function addRollupToTotals(target, rollup) {
+  if (!rollup) return;
+  target.totalTokens += rollup.totalTokens || 0;
+  target.inputTokens += rollup.totalInputTokens || 0;
+  target.cacheReadTokens += rollup.totalCacheReadTokens || 0;
+  target.cacheWriteTokens += rollup.totalCacheWriteTokens || 0;
+  target.outputTokens += rollup.totalOutputTokens || 0;
+  target.costUsd = Math.round((target.costUsd + (rollup.totalCostUsd || 0)) * 10_000) / 10_000;
+  target.toolCallCount += rollup.toolCallCount || 0;
+}
+
+/**
+ * Computes self + reachable descendant subagent totals iteratively with cycle protection
+ * and a 128-descendant safety bound. Each conversation is counted at most once.
+ */
+export function computeDelegatedTaskTotals(conversationId, { summariesData, indexRollupById } = {}) {
+  const selfTotals = emptyUsageTotals();
+  const subTotals = emptyUsageTotals();
+  const selfRollup = indexRollupById?.get(conversationId) || null;
+  addRollupToTotals(selfTotals, selfRollup);
+
+  const childrenByParent = summariesData?.childrenByParent || new Map();
+  const visited = new Set([conversationId]);
+  const queue = [...(childrenByParent.get(conversationId) || [])];
+  let subagentCount = 0;
+  let loadedSubagents = 0;
+  let truncated = false;
+
+  while (queue.length > 0) {
+    const cid = queue.shift();
+    if (!cid || visited.has(cid)) continue;
+    if (subagentCount >= MAX_DELEGATED_DESCENDANTS) {
+      truncated = true;
+      break;
+    }
+    visited.add(cid);
+    subagentCount += 1;
+    const rollup = indexRollupById?.get(cid) || null;
+    if (rollup) {
+      loadedSubagents += 1;
+      addRollupToTotals(subTotals, rollup);
+    }
+    const nested = childrenByParent.get(cid);
+    if (Array.isArray(nested) && nested.length > 0) {
+      for (const n of nested) {
+        if (!visited.has(n)) queue.push(n);
+      }
+    }
+  }
+
+  const combined = {
+    totalTokens: selfTotals.totalTokens + subTotals.totalTokens,
+    inputTokens: selfTotals.inputTokens + subTotals.inputTokens,
+    cacheReadTokens: selfTotals.cacheReadTokens + subTotals.cacheReadTokens,
+    cacheWriteTokens: selfTotals.cacheWriteTokens + subTotals.cacheWriteTokens,
+    outputTokens: selfTotals.outputTokens + subTotals.outputTokens,
+    costUsd: Math.round((selfTotals.costUsd + subTotals.costUsd) * 10_000) / 10_000,
+    toolCallCount: selfTotals.toolCallCount + subTotals.toolCallCount,
+    truncated,
+  };
+
+  return {
+    self: selfTotals,
+    subagents: {
+      count: subagentCount,
+      loadedCount: loadedSubagents,
+      ...subTotals,
+    },
+    combined,
+  };
+}
+
 export function buildSessionFleet(conversationId, { summariesData, indexRollupById } = {}) {
   const family = getConversationFamily(conversationId, summariesData);
   const enrichNode = (node) => {
@@ -374,7 +460,9 @@ export function buildSessionFleet(conversationId, { summariesData, indexRollupBy
       totalTokens: rollup?.totalTokens || 0,
       inputTokens: rollup?.totalInputTokens || 0,
       cacheReadTokens: rollup?.totalCacheReadTokens || 0,
+      cacheWriteTokens: rollup?.totalCacheWriteTokens || 0,
       outputTokens: rollup?.totalOutputTokens || 0,
+      costUsd: rollup?.totalCostUsd || 0,
       activeMs: rollup?.activeMs || 0,
       toolCallCount: rollup?.toolCallCount || 0,
       isCurrent: node.conversationId === conversationId,
@@ -391,6 +479,10 @@ export function buildSessionFleet(conversationId, { summariesData, indexRollupBy
   };
   walk(root);
 
+  const delegatedTotals = computeDelegatedTaskTotals(conversationId, {
+    summariesData,
+    indexRollupById,
+  });
   const swarm = readSwarmState(family.rootId || conversationId);
 
   return {
@@ -398,7 +490,10 @@ export function buildSessionFleet(conversationId, { summariesData, indexRollupBy
     rootId: family.rootId,
     memberCount: flatMembers.length,
     totalTokens: flatMembers.reduce((s, m) => s + m.totalTokens, 0),
+    totalCostUsd:
+      Math.round(flatMembers.reduce((s, m) => s + (m.costUsd || 0), 0) * 10_000) / 10_000,
     totalToolCalls: flatMembers.reduce((s, m) => s + m.toolCallCount, 0),
+    delegatedTotals,
     root,
     members: flatMembers.map(({ children: _c, ...rest }) => rest),
     swarm,

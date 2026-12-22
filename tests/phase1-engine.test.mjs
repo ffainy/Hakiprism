@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { extractActivity } from '../src/core/activity.mjs';
+import { computeDelegatedTaskTotals, extractActivity } from '../src/core/activity.mjs';
+import { syncCliUsageIndex } from '../src/core/cli-usage.mjs';
 import { HakiprismIndexStore } from '../src/core/index-db.mjs';
 import {
   callLsRpc,
@@ -995,6 +996,97 @@ test('RetrieveUserQuotaSummary normalization, Argon isolation, USD calibration, 
   } finally {
     store.close();
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('read-only CLI usage scope and delegated task totals with cycle protection', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-step10-'));
+  const desktopRoot = join(tmpRoot, 'desktop');
+  const cliRoot = join(tmpRoot, 'cli');
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const prevCliRoot = process.env.HAKIPRISM_AGY_CLI_ROOT;
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+
+  try {
+    const deskId = 'desk-conv-001';
+    const cliId = 'cli-conv-001';
+    const deskLogs = join(desktopRoot, 'brain', deskId, '.system_generated', 'logs');
+    const cliLogs = join(cliRoot, 'brain', cliId, '.system_generated', 'logs');
+    mkdirSync(deskLogs, { recursive: true });
+    mkdirSync(cliLogs, { recursive: true });
+
+    writeFileSync(
+      join(deskLogs, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-22T02:00:00Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 1000,
+        output_tokens: 200,
+      }) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(cliLogs, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-22T03:00:00Z',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 3000,
+        cache_read_tokens: 1000,
+        output_tokens: 500,
+      }) + '\n',
+      'utf8',
+    );
+
+    process.env.HAKIPRISM_AGY_ROOT = desktopRoot;
+    process.env.HAKIPRISM_AGY_CLI_ROOT = cliRoot;
+
+    const cliSync = await syncCliUsageIndex(store.getDatabase());
+    assert.equal(cliSync.stats.scanned, 1);
+    assert.equal(cliSync.rollups.get(cliId)?.totalTokens, 4500);
+
+    const allOv = await handlePrismRoute('overview', { range: 'all', source: 'all' }, { store });
+    assert.equal(allOv.sourceCounts.desktop, 1);
+    assert.equal(allOv.sourceCounts.cli, 1);
+    assert.equal(allOv.kpi.sessions, 2);
+    assert.equal(allOv.kpi.totalTokens, 5700);
+
+    const cliOnly = await handlePrismRoute('overview', { range: 'all', source: 'cli' }, { store });
+    assert.equal(cliOnly.kpi.sessions, 1);
+    assert.equal(cliOnly.sessions[0].source, 'cli');
+    assert.equal(cliOnly.kpi.totalTokens, 4500);
+
+    // Delegated task totals with nested child + cycle safety (child2 -> root must not loop)
+    const childrenByParent = new Map([
+      ['root-1', ['child-1']],
+      ['child-1', ['child-2']],
+      ['child-2', ['root-1']],
+    ]);
+    const rollups = new Map([
+      ['root-1', { totalTokens: 1000, totalInputTokens: 800, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, totalOutputTokens: 200, totalCostUsd: 0.01, toolCallCount: 2 }],
+      ['child-1', { totalTokens: 500, totalInputTokens: 400, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, totalOutputTokens: 100, totalCostUsd: 0.005, toolCallCount: 1 }],
+      ['child-2', { totalTokens: 300, totalInputTokens: 200, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, totalOutputTokens: 100, totalCostUsd: 0.003, toolCallCount: 1 }],
+    ]);
+    const totals = computeDelegatedTaskTotals('root-1', {
+      summariesData: { childrenByParent },
+      indexRollupById: rollups,
+    });
+    assert.equal(totals.self.totalTokens, 1000);
+    assert.equal(totals.subagents.count, 2);
+    assert.equal(totals.subagents.totalTokens, 800);
+    assert.equal(totals.combined.totalTokens, 1800);
+    assert.equal(totals.combined.toolCallCount, 4);
+    assert.equal(totals.combined.truncated, false);
+  } finally {
+    store.close();
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    if (prevCliRoot === undefined) delete process.env.HAKIPRISM_AGY_CLI_ROOT;
+    else process.env.HAKIPRISM_AGY_CLI_ROOT = prevCliRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
 

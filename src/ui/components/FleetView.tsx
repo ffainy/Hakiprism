@@ -1,6 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { fmtMs, fmtRelativeTime, fmtTokens } from '../format';
+import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
 import type { PrismTransport } from '../transport-types';
 import type { FleetNode, SessionFleetData } from '../types';
 
@@ -102,10 +102,32 @@ export function FleetView({ transport, conversationId, onSelectConversation }: F
           <h2>Subagent Family Tree ({data?.memberCount ?? 0} agents)</h2>
           <div class="hp-toolbar-inline hp-mono" style={{ fontSize: '11.5px' }}>
             <span>Combined: {fmtTokens(data?.totalTokens)} tok</span>
+            {typeof data?.totalCostUsd === 'number' && data.totalCostUsd > 0 && (
+              <>
+                <span class="hp-dim">·</span>
+                <span>≈{fmtUsd(data.totalCostUsd)}</span>
+              </>
+            )}
             <span class="hp-dim">·</span>
             <span>{data?.totalToolCalls ?? 0} tool calls</span>
           </div>
         </div>
+
+        {data?.delegatedTotals && data.delegatedTotals.subagents.count > 0 && (
+          <div class="hp-active-filters" style={{ marginBottom: '10px' }}>
+            <span class="hp-pill">
+              Self: {fmtTokens(data.delegatedTotals.self.totalTokens)} tok (≈{fmtUsd(data.delegatedTotals.self.costUsd)})
+            </span>
+            <span class="hp-pill">
+              Subagents ({data.delegatedTotals.subagents.loadedCount}/{data.delegatedTotals.subagents.count}):{' '}
+              {fmtTokens(data.delegatedTotals.subagents.totalTokens)} tok (≈{fmtUsd(data.delegatedTotals.subagents.costUsd)})
+            </span>
+            <span class="hp-pill tone-ok">
+              Task Total: {fmtTokens(data.delegatedTotals.combined.totalTokens)} tok
+              {data.delegatedTotals.combined.truncated ? ' (partial)' : ''}
+            </span>
+          </div>
+        )}
 
         {data?.root ? (
           <div class="hp-fleet-tree">{renderTreeNodes(data.root, onSelectConversation)}</div>

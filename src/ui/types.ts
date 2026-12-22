@@ -91,6 +91,7 @@ export interface SessionDetailData {
     cacheSavedTokens: number;
     costUsd: number;
   };
+  delegatedTotals?: DelegatedTaskTotals | null;
   timingStats?: {
     activeMs: number;
     ttftTotalMs: number;
@@ -313,6 +314,22 @@ export interface SessionActivityData {
   };
 }
 
+export interface UsageTotalsBucket {
+  totalTokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  toolCallCount: number;
+}
+
+export interface DelegatedTaskTotals {
+  self: UsageTotalsBucket;
+  subagents: UsageTotalsBucket & { count: number; loadedCount: number };
+  combined: UsageTotalsBucket & { truncated: boolean };
+}
+
 export interface FleetNode {
   conversationId: string;
   title: string;
@@ -325,7 +342,9 @@ export interface FleetNode {
   totalTokens: number;
   inputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
+  costUsd?: number;
   activeMs: number;
   toolCallCount: number;
   isCurrent: boolean;
@@ -337,7 +356,9 @@ export interface SessionFleetData {
   rootId: string;
   memberCount: number;
   totalTokens: number;
+  totalCostUsd?: number;
   totalToolCalls: number;
+  delegatedTotals?: DelegatedTaskTotals;
   root: FleetNode | null;
   members: FleetNode[];
   swarm: {
@@ -350,6 +371,7 @@ export interface SessionFleetData {
 
 export interface OverviewSessionCard {
   conversationId: string;
+  source?: 'desktop' | 'cli';
   title: string;
   workspaceName: string;
   workspacePath: string;
@@ -386,8 +408,13 @@ export interface OverviewData {
     skill: string | null;
     command: string | null;
     workspace: string | null;
+    source?: 'all' | 'desktop' | 'cli';
     query: string | null;
     sort: 'recent' | 'tokens' | 'peak';
+  };
+  sourceCounts?: {
+    desktop: number;
+    cli: number;
   };
   syncStats: {
     scanned: number;

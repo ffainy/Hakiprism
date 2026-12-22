@@ -6,7 +6,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { buildSessionFleet, extractActivity } from './activity.mjs';
+import { buildSessionFleet, computeDelegatedTaskTotals, extractActivity } from './activity.mjs';
+import { syncCliUsageIndex } from './cli-usage.mjs';
 import { sharedIndexStore } from './index-db.mjs';
 import {
   fetchGeneratorMetadata,
@@ -96,11 +97,42 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
   const filterCmd = typeof params.command === 'string' && params.command.trim() ? params.command.trim() : null;
   const filterWorkspace =
     typeof params.workspace === 'string' && params.workspace.trim() ? params.workspace.trim() : null;
+  const filterSource = ['all', 'desktop', 'cli'].includes(params.source) ? params.source : 'all';
   const query = typeof params.query === 'string' && params.query.trim() ? params.query.trim() : null;
   const sortBy = ['recent', 'tokens', 'peak'].includes(params.sort) ? params.sort : 'recent';
   const includeSubagents = Boolean(params.includeSubagents);
 
-  const { rollups, stats: syncStats } = await store.syncIndexAsync();
+  const [{ rollups: desktopRollups, stats: desktopSyncStats }, { rollups: cliRollups, stats: cliSyncStats }] =
+    await Promise.all([
+      store.syncIndexAsync(),
+      syncCliUsageIndex(store.getDatabase()),
+    ]);
+
+  const syncStats = {
+    scanned: desktopSyncStats.scanned + cliSyncStats.scanned,
+    reindexed: desktopSyncStats.reindexed + cliSyncStats.reindexed,
+    incrementalAppended:
+      (desktopSyncStats.incrementalAppended || 0) + (cliSyncStats.incrementalAppended || 0),
+    skipped: desktopSyncStats.skipped + cliSyncStats.skipped,
+    removed: desktopSyncStats.removed + cliSyncStats.removed,
+    durationMs: Math.round((desktopSyncStats.durationMs + cliSyncStats.durationMs) * 10) / 10,
+  };
+
+  // Combine desktop & read-only CLI sources while tagging each session's origin
+  const combinedEntries = [];
+  for (const [convId, rollup] of desktopRollups.entries()) {
+    combinedEntries.push({ convId, rollup, source: 'desktop' });
+  }
+  for (const [convId, rollup] of cliRollups.entries()) {
+    if (!desktopRollups.has(convId)) {
+      combinedEntries.push({ convId, rollup, source: 'cli' });
+    }
+  }
+  const sourceCounts = {
+    desktop: desktopRollups.size,
+    cli: [...cliRollups.keys()].filter((id) => !desktopRollups.has(id)).length,
+  };
+
   const summaries = listConversationSummaries();
   const ftsMatches = query ? searchConversationsFts(query) : null;
   const { minDateKey } = getDateCutoff(range);
@@ -128,8 +160,9 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
 
   const sessionCards = [];
 
-  for (const [convId, rollup] of rollups.entries()) {
-    const meta = summaries.byId.get(convId);
+  for (const { convId, rollup, source } of combinedEntries) {
+    if (filterSource !== 'all' && source !== filterSource) continue;
+    const meta = source === 'desktop' ? summaries.byId.get(convId) : null;
     const isSubagent = Boolean(meta?.parentConversationId || (meta?.nestingDepth || 0) > 0);
     if (isSubagent && !includeSubagents) continue;
 
@@ -142,7 +175,8 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       heatmapMap.set(day, prev);
     }
 
-    const wsName = meta?.workspaceName || 'Unknown Workspace';
+    const wsName =
+      source === 'cli' ? 'Antigravity CLI' : meta?.workspaceName || 'Unknown Workspace';
     workspaceSet.set(wsName, (workspaceSet.get(wsName) || 0) + 1);
 
     // Compute in-range daily bucket attribution (exact per-day attribution where available)
@@ -331,7 +365,8 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
 
     sessionCards.push({
       conversationId: convId,
-      title: meta?.title || convId.slice(0, 8),
+      source,
+      title: meta?.title || (source === 'cli' ? `CLI · ${convId.slice(0, 8)}` : convId.slice(0, 8)),
       workspaceName: wsName,
       workspacePath: meta?.workspacePath || '',
       status: meta?.status || 'idle',
@@ -377,9 +412,11 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       skill: filterSkill,
       command: filterCmd,
       workspace: filterWorkspace,
+      source: filterSource,
       query,
       sort: sortBy,
     },
+    sourceCounts,
     syncStats,
     kpi: {
       sessions: sessionCards.length,
@@ -841,6 +878,39 @@ async function buildSessionDetail(
 
   const subagentChildren = summaries.childrenByParent.get(safeId) || [];
   const hasFamily = subagentChildren.length > 0 || Boolean(meta?.parentConversationId);
+  let delegatedTotals = null;
+  if (subagentChildren.length > 0) {
+    // Build fast delegated totals from cached rollups (plus self actual totals)
+    const rollupMap = new Map();
+    rollupMap.set(safeId, {
+      totalTokens: totalInput + totalCacheRead + totalCacheWrite + totalOutput,
+      totalInputTokens: totalInput,
+      totalCacheReadTokens: totalCacheRead,
+      totalCacheWriteTokens: totalCacheWrite,
+      totalOutputTokens: totalOutput,
+      totalCostUsd: Math.round(totalCostUsd * 10_000) / 10_000,
+      toolCallCount: activity.commandTotals.total + activity.fileTotals.reads + activity.fileTotals.writes + activity.fileTotals.edits + activity.fileTotals.searches,
+    });
+    const walkIds = [...subagentChildren];
+    const seen = new Set([safeId]);
+    while (walkIds.length > 0 && seen.size <= 129) {
+      const cid = walkIds.shift();
+      if (!cid || seen.has(cid)) continue;
+      seen.add(cid);
+      const cached = store.getCachedRollup(cid);
+      if (cached) rollupMap.set(cid, cached);
+      const nested = summaries.childrenByParent.get(cid);
+      if (Array.isArray(nested)) {
+        for (const n of nested) {
+          if (!seen.has(n)) walkIds.push(n);
+        }
+      }
+    }
+    delegatedTotals = computeDelegatedTaskTotals(safeId, {
+      summariesData: summaries,
+      indexRollupById: rollupMap,
+    });
+  }
 
   return {
     found: true,
@@ -883,6 +953,7 @@ async function buildSessionDetail(
       cacheSavedTokens: totalCacheRead,
       costUsd: Math.round(totalCostUsd * 10_000) / 10_000,
     },
+    delegatedTotals,
     timingStats: {
       activeMs,
       ttftTotalMs: Math.round(totalTtftMs),

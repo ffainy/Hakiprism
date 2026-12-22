@@ -10,6 +10,7 @@ interface OverviewDashboardProps {
 
 type RangeKey = 'today' | '7d' | '30d' | 'all';
 type SortKey = 'recent' | 'tokens' | 'peak';
+type SourceKey = 'all' | 'desktop' | 'cli';
 
 function buildHeatmapCells(heatmap: OverviewData['heatmap'], weeks = 16) {
   const byDate = new Map(heatmap.map((h) => [h.date, h]));
@@ -62,6 +63,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
   const [filterSkill, setFilterSkill] = useState<string | null>(null);
   const [filterCmd, setFilterCmd] = useState<string | null>(null);
   const [filterWorkspace, setFilterWorkspace] = useState<string | null>(null);
+  const [filterSource, setFilterSource] = useState<SourceKey>('all');
   const [queryInput, setQueryInput] = useState<string>('');
   const [appliedQuery, setAppliedQuery] = useState<string>('');
   const [sort, setSort] = useState<SortKey>('recent');
@@ -95,6 +97,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         skill: filterSkill,
         command: filterCmd,
         workspace: filterWorkspace,
+        source: filterSource,
         query: appliedQuery || null,
         sort,
       });
@@ -104,7 +107,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
     } finally {
       setLoading(false);
     }
-  }, [transport, range, filterDate, filterTool, filterSkill, filterCmd, filterWorkspace, appliedQuery, sort]);
+  }, [transport, range, filterDate, filterTool, filterSkill, filterCmd, filterWorkspace, filterSource, appliedQuery, sort]);
 
   useEffect(() => {
     void fetchOverview();
@@ -190,6 +193,26 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </div>
 
         <div class="hp-toolbar-inline">
+          {(data?.sourceCounts?.cli || 0) > 0 && (
+            <div class="hp-seg-group" aria-label="Filter by source">
+              {(
+                [
+                  ['all', `All (${(data?.sourceCounts?.desktop || 0) + (data?.sourceCounts?.cli || 0)})`],
+                  ['desktop', `Desktop (${data?.sourceCounts?.desktop || 0})`],
+                  ['cli', `CLI (${data?.sourceCounts?.cli || 0})`],
+                ] as Array<[SourceKey, string]>
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  class={`hp-seg-btn ${filterSource === key ? 'active' : ''}`}
+                  onClick={() => setFilterSource(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           {data?.syncStats && (
             <span class="hp-dim hp-mono" style={{ fontSize: '11px' }}>
               {data.syncStats.scanned} indexed · {data.syncStats.durationMs}ms
@@ -633,6 +656,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                     </span>
                   </div>
                   <div class="hp-conv-meta">
+                    {s.source === 'cli' && <span class="hp-pill">CLI</span>}
                     <span>{s.workspaceName}</span>
                     <span>·</span>
                     <span style={{ color: s.modelColor }}>{s.modelDisplayName}</span>

@@ -14,6 +14,16 @@ export function resolveAgyRoot() {
   return join(homedir(), '.gemini', 'antigravity');
 }
 
+export function resolveAgyCliRoot() {
+  if (process.env.HAKIPRISM_AGY_CLI_ROOT) {
+    return resolve(process.env.HAKIPRISM_AGY_CLI_ROOT);
+  }
+  if (process.env.HAKIPRISM_AGY_ROOT) {
+    return join(resolve(process.env.HAKIPRISM_AGY_ROOT), 'cli');
+  }
+  return join(homedir(), '.gemini', 'antigravity-cli');
+}
+
 export function resolvePluginDataDir() {
   const fromEnv = process.env.HAKIPRISM_DATA_DIR || process.env.PLUGIN_DATA;
   if (fromEnv && !fromEnv.includes('${')) {
@@ -36,18 +46,23 @@ export function getPluginVersion() {
 
 export function getAgyPaths() {
   const agyRoot = resolveAgyRoot();
+  const agyCliRoot = resolveAgyCliRoot();
   const summariesDb = join(agyRoot, 'conversation_summaries.db');
   const brainDir = join(agyRoot, 'brain');
+  const cliBrainDir = join(agyCliRoot, 'brain');
   const conversationsDir = join(agyRoot, 'conversations');
 
   return {
     agyRoot,
+    agyCliRoot,
     summariesDb,
     brainDir,
+    cliBrainDir,
     conversationsDir,
     exists: {
       summariesDb: existsSync(summariesDb),
       brainDir: existsSync(brainDir),
+      cliBrainDir: existsSync(cliBrainDir),
       conversationsDir: existsSync(conversationsDir),
     },
   };
@@ -69,10 +84,18 @@ export function getTranscriptPaths(conversationId) {
   const safeId = sanitizeConversationId(conversationId);
   if (!safeId) return { compact: null, full: null };
   const logsDir = join(resolveAgyRoot(), 'brain', safeId, '.system_generated', 'logs');
-  return {
-    compact: join(logsDir, 'transcript.jsonl'),
-    full: join(logsDir, 'transcript_full.jsonl'),
-  };
+  const desktopCompact = join(logsDir, 'transcript.jsonl');
+  const desktopFull = join(logsDir, 'transcript_full.jsonl');
+  if (existsSync(desktopCompact) || existsSync(desktopFull)) {
+    return { compact: desktopCompact, full: desktopFull };
+  }
+  const cliLogsDir = join(resolveAgyCliRoot(), 'brain', safeId, '.system_generated', 'logs');
+  const cliCompact = join(cliLogsDir, 'transcript.jsonl');
+  const cliFull = join(cliLogsDir, 'transcript_full.jsonl');
+  if (existsSync(cliCompact) || existsSync(cliFull)) {
+    return { compact: cliCompact, full: cliFull };
+  }
+  return { compact: desktopCompact, full: desktopFull };
 }
 
 export function getSwarmDir(conversationId) {

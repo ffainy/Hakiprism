@@ -1,0 +1,231 @@
+import { useEffect, useState } from 'preact/hooks';
+import { fmtTokens } from '../format';
+import type { PrismTransport } from '../transport-types';
+import type { PromptAuditData } from '../types';
+
+interface PromptAuditProps {
+  transport: PrismTransport;
+  conversationId: string;
+}
+
+export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
+  const [data, setData] = useState<PromptAuditData | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [openSection, setOpenSection] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLoading(true);
+    setError(null);
+    void transport
+      .invoke<PromptAuditData>('session.promptAudit', { conversationId })
+      .then((res) => setData(res))
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setLoading(false));
+  }, [transport, conversationId]);
+
+  if (loading) {
+    return (
+      <section class="hp-card">
+        <h2>AGY Prompt Budget Audit</h2>
+        <p class="hp-empty">Decoding latest gen_metadata protobuf...</p>
+      </section>
+    );
+  }
+
+  if (error) {
+    return <div class="hp-alert">Audit error: {error}</div>;
+  }
+
+  if (!data || !data.available) {
+    return (
+      <section class="hp-card">
+        <h2>AGY Prompt Budget Audit</h2>
+        <p class="hp-empty">{data?.reason || 'No full gen_metadata payload available for this conversation.'}</p>
+      </section>
+    );
+  }
+
+  const totalFixed = Math.max(1, data.totalFixedTokens || 1);
+  const sysTotal = Math.max(1, data.systemPromptTokens || 1);
+  const toolTotal = Math.max(1, data.toolSchemaTokens || 1);
+  const sysPct = Math.round(((data.systemPromptTokens || 0) / totalFixed) * 100);
+  const toolPct = Math.max(0, 100 - sysPct);
+
+  return (
+    <div class="hp-stack">
+      {/* Top Fixed Overhead Summary */}
+      <section class="hp-card">
+        <div class="hp-card-head hp-wrap">
+          <h2>Fixed Prompt Overhead <span class="hp-approx-tag">≈ latest gen_metadata #{data.genMetadataIndex}</span></h2>
+          <span class="hp-pill">{data.modelDisplayName || data.responseModel || 'Active Model'}</span>
+        </div>
+
+        <div class="hp-audit-hero">
+          <div>
+            <div class="hp-stat-num">≈{fmtTokens(data.totalFixedTokens)} tok</div>
+            <div class="hp-stat-sub">
+              System Prompt ≈{fmtTokens(data.systemPromptTokens)} ({sysPct}%) + {data.toolCount} Tool Schemas ≈{fmtTokens(data.toolSchemaTokens)} ({toolPct}%)
+            </div>
+          </div>
+          <div class="hp-split-bar" style={{ height: '10px', width: '100%', maxWidth: '340px' }}>
+            <span style={{ width: `${sysPct}%`, background: 'var(--prism-system)' }} title={`System Prompt ${sysPct}%`} />
+            <span style={{ width: `${toolPct}%`, background: 'var(--prism-tools)' }} title={`Tool Schemas ${toolPct}%`} />
+          </div>
+        </div>
+        {data.note && <p class="hp-note">{data.note}</p>}
+      </section>
+
+      <div class="hp-grid">
+        {/* 1. User Rules & Plugin AGENTS.md Ranking */}
+        <section class="hp-card">
+          <div class="hp-card-head">
+            <h2>Rules & Plugin AGENTS.md ({data.rulesBreakdown?.length ?? 0})</h2>
+            <span class="hp-mono hp-dim">
+              ≈{fmtTokens((data.rulesBreakdown || []).reduce((s, r) => s + r.tokens, 0))} tok
+            </span>
+          </div>
+          <div class="hp-rank-list">
+            {(data.rulesBreakdown || []).map((rule) => {
+              const pct = Math.round((rule.tokens / totalFixed) * 1000) / 10;
+              return (
+                <div key={rule.id} class="hp-rank-row">
+                  <div class="hp-rank-top">
+                    <span class="hp-rank-label" title={rule.sourcePath || rule.id}>
+                      <span class={`hp-pill ${rule.scope === 'global' ? 'tone-ok' : ''}`} style={{ marginRight: '6px' }}>
+                        {rule.scope === 'global' ? 'GLOBAL' : 'PLUGIN'}
+                      </span>
+                      {rule.label}
+                    </span>
+                    <span class="hp-mono">≈{fmtTokens(rule.tokens)} <span class="hp-dim">({pct}%)</span></span>
+                  </div>
+                  <div class="hp-bar-bg">
+                    <span style={{ width: `${Math.min(100, (rule.tokens / sysTotal) * 100)}%`, background: 'var(--prism-system)' }} />
+                  </div>
+                </div>
+              );
+            })}
+            {(data.rulesBreakdown || []).length === 0 && <p class="hp-empty">No rule blocks parsed.</p>}
+          </div>
+        </section>
+
+        {/* 2. Tool Schema Groups Ranking */}
+        <section class="hp-card">
+          <div class="hp-card-head">
+            <h2>Tool Schema Budget ({data.toolCount ?? 0} tools)</h2>
+            <span class="hp-mono hp-dim">≈{fmtTokens(data.toolSchemaTokens)} tok</span>
+          </div>
+          <div class="hp-rank-list">
+            {(data.toolGroups || []).map((grp) => {
+              const isOpen = openGroup === grp.group;
+              const pct = Math.round((grp.tokens / toolTotal) * 1000) / 10;
+              return (
+                <div key={grp.group} class="hp-rank-group">
+                  <button
+                    type="button"
+                    class="hp-rank-btn"
+                    onClick={() => setOpenGroup(isOpen ? null : grp.group)}
+                  >
+                    <div class="hp-rank-top">
+                      <span class="hp-rank-label">
+                        {isOpen ? '▾' : '▸'} {grp.group} <span class="hp-dim">({grp.count})</span>
+                      </span>
+                      <span class="hp-mono">≈{fmtTokens(grp.tokens)} <span class="hp-dim">({pct}%)</span></span>
+                    </div>
+                    <div class="hp-bar-bg">
+                      <span
+                        style={{
+                          width: `${Math.min(100, pct)}%`,
+                          background: grp.kind === 'mcp' ? 'var(--prism-injected)' : 'var(--prism-tools)',
+                        }}
+                      />
+                    </div>
+                  </button>
+                  {isOpen && (
+                    <div class="hp-sub-rank">
+                      {grp.tools.map((t) => (
+                        <div key={t.name} class="hp-sub-rank-row">
+                          <span class="hp-mono">{t.name}</span>
+                          <span class="hp-mono hp-dim">≈{fmtTokens(t.tokens)} tok</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 3. System Prompt Sections */}
+        <section class="hp-card">
+          <div class="hp-card-head">
+            <h2>System Prompt Sections ({data.systemSections?.length ?? 0})</h2>
+            <span class="hp-mono hp-dim">≈{fmtTokens(data.systemPromptTokens)} tok</span>
+          </div>
+          <div class="hp-rank-list">
+            {(data.systemSections || []).map((sec) => {
+              const isOpen = openSection === sec.name;
+              const pct = Math.round((sec.tokens / sysTotal) * 1000) / 10;
+              return (
+                <div key={sec.name} class="hp-rank-group">
+                  <button
+                    type="button"
+                    class="hp-rank-btn"
+                    onClick={() => setOpenSection(isOpen ? null : sec.name)}
+                  >
+                    <div class="hp-rank-top">
+                      <span class="hp-mono">&lt;{sec.name}&gt;</span>
+                      <span class="hp-mono">≈{fmtTokens(sec.tokens)} <span class="hp-dim">({pct}%)</span></span>
+                    </div>
+                    <div class="hp-bar-bg">
+                      <span style={{ width: `${Math.min(100, pct)}%`, background: 'var(--prism-system)' }} />
+                    </div>
+                  </button>
+                  {isOpen && <pre class="hp-code wrap" style={{ marginTop: '6px' }}>{sec.preview}</pre>}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 4. Skills & MCP Registry Inventory */}
+        <section class="hp-card">
+          <div class="hp-card-head">
+            <h2>Injected Skills & MCP Servers</h2>
+            <span class="hp-mono hp-dim">
+              {data.skillsBreakdown?.length ?? 0} skills · {data.mcpServersBreakdown?.length ?? 0} MCP
+            </span>
+          </div>
+          {(data.mcpServersBreakdown || []).length > 0 && (
+            <div class="hp-subblock">
+              <div class="hp-subblock-label">MCP Servers (Eager / Lazy)</div>
+              <div class="hp-chips">
+                {(data.mcpServersBreakdown || []).map((srv) => (
+                  <span key={srv.serverName} class="hp-chip">
+                    {srv.serverName}
+                    <span class="hp-dim">
+                      {srv.eagerCount}E/{srv.lazyCount}L
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          <div class="hp-subblock">
+            <div class="hp-subblock-label">Top Skills by Prompt Footprint</div>
+            <div class="hp-sub-rank">
+              {(data.skillsBreakdown || []).slice(0, 12).map((sk) => (
+                <div key={sk.name} class="hp-sub-rank-row" title={sk.description}>
+                  <span class="hp-mono">{sk.name}</span>
+                  <span class="hp-mono hp-dim">≈{fmtTokens(sk.tokens)} tok</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

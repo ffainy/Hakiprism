@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { fmtRelativeTime } from '../format';
 import type { PrismTransport } from '../transport-types';
 import type { SessionDetailData } from '../types';
+import { ContextBrowser } from './ContextBrowser';
+import { PromptAudit } from './PromptAudit';
 import { SessionStats } from './SessionStats';
 import { TimelineChart } from './TimelineChart';
 
@@ -203,7 +205,20 @@ export function SessionDashboard({
         </div>
       )}
 
-      {detail?.found && tab !== 'timeline' && (
+      {detail?.found && tab === 'browser' && (
+        <ContextBrowser
+          transport={transport}
+          conversationId={conversationId}
+          upToStep={selectedStepIndex}
+          onClearUpToStep={() => setSelectedStepIndex(null)}
+        />
+      )}
+
+      {detail?.found && tab === 'audit' && (
+        <PromptAudit transport={transport} conversationId={conversationId} />
+      )}
+
+      {detail?.found && tab !== 'timeline' && tab !== 'browser' && tab !== 'audit' && (
         renderTabContent ? (
           renderTabContent({
             tab,

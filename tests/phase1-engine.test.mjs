@@ -7,7 +7,15 @@ import test from 'node:test';
 import { extractActivity } from '../src/core/activity.mjs';
 import { HakiprismIndexStore } from '../src/core/index-db.mjs';
 import { parseGoDurationMs } from '../src/core/ls-client.mjs';
-import { classifyModel, estimateCostUsd, estimateTokens } from '../src/core/pricing.mjs';
+import {
+  classifyModel,
+  estimateCostUsd,
+  estimateTokens,
+  getModelPriceSpec,
+  getPromptBand,
+  normalizeModelIdentity,
+  quotaFamily,
+} from '../src/core/pricing.mjs';
 import { decodeGenMetadataBlob, parseWireFields, readLatestPromptAudit } from '../src/core/proto-wire.mjs';
 import { handlePrismRoute } from '../src/core/service.mjs';
 import { listConversationSummaries, normalizeWorkspaceUri } from '../src/core/summaries.mjs';
@@ -23,17 +31,76 @@ test('pricing, token estimation, and model classification', () => {
   const neon = classifyModel('gemini-4-neon-high');
   assert.equal(neon.id, 'neon');
   assert.equal(neon.displayName, 'Gemini 4 Neon (High)');
+  assert.equal(neon.canonicalKey, 'gemini 4 neon');
 
-  const claude = classifyModel('claude-sonnet-4-5');
+  // Unversioned Gemini codename + Orchestrator prefix normalize to canonical key
+  const unversionedNeon = classifyModel('Gemini Neon (Medium)');
+  assert.equal(unversionedNeon.id, 'neon');
+  assert.equal(unversionedNeon.canonicalKey, 'gemini 4 neon');
+  assert.equal(unversionedNeon.displayName, 'Gemini 4 Neon (Medium)');
+
+  const orchCarbon = normalizeModelIdentity('Orchestrator (Carbon)');
+  assert.equal(orchCarbon.canonicalKey, 'gemini 4 carbon');
+  assert.equal(orchCarbon.displayName, 'Gemini 4 Carbon (Orchestrator)');
+
+  // Placeholder aliases & unknown placeholder safety
+  const m318 = classifyModel('model_placeholder_m318');
+  assert.equal(m318.id, 'flash');
+  assert.equal(m318.displayName, 'Gemini 3.8 Flash (High)');
+
+  const m35 = classifyModel('model_placeholder_m35');
+  assert.equal(m35.id, 'claude');
+  assert.equal(m35.displayName, 'Claude Sonnet 4.6 (Thinking)');
+
+  const unknownPlaceholder = classifyModel('model_placeholder_m999');
+  assert.equal(unknownPlaceholder.id, 'other');
+  assert.equal(unknownPlaceholder.displayName, 'model_placeholder_m999');
+
+  // Cross-vendor normalization (Claude order, GPT-5.4, GPT-OSS 120B, date suffix)
+  const claude = classifyModel('claude-4-6-sonnet-20260501');
   assert.equal(claude.id, 'claude');
+  assert.equal(claude.canonicalKey, 'claude sonnet 4.6');
+  assert.equal(claude.displayName, 'Claude Sonnet 4.6');
+
+  const gpt54 = classifyModel('gpt-5-4-high');
+  assert.equal(gpt54.id, 'gpt');
+  assert.equal(gpt54.canonicalKey, 'gpt 5.4');
+  assert.equal(gpt54.displayName, 'GPT 5.4 (High)');
+
+  const argon = classifyModel('Gemini 4 Argon');
+  assert.equal(argon.id, 'argon');
+  assert.equal(quotaFamily('Gemini 4 Argon'), 'gemini-argon');
+  assert.equal(quotaFamily('Gemini Neon'), 'gemini');
+  assert.equal(quotaFamily('Claude Sonnet 5.5'), '3p');
+  assert.equal(quotaFamily('gpt-5.4'), '3p');
 
   assert.ok(estimateTokens('你好世界 hello world') > 0);
-  const cost = estimateCostUsd('gemini-4-neon-high', {
+  // Gemini 4 Neon: [3, 0.15, 0, 15]
+  const neonCost = estimateCostUsd('gemini-4-neon-high', {
     inputTokens: 1_000_000,
     cacheReadTokens: 1_000_000,
     outputTokens: 1_000_000,
   });
-  assert.equal(cost, 14.2);
+  assert.equal(neonCost, 18.15);
+
+  // Claude Sonnet 4.6 cacheWrite pricing: [3, 0.3, 3.75, 15]
+  const claudeCost = estimateCostUsd('claude-sonnet-4-6', {
+    inputTokens: 100_000,
+    cacheReadTokens: 200_000,
+    cacheWriteTokens: 100_000,
+    outputTokens: 50_000,
+  });
+  assert.equal(claudeCost, 1.485);
+
+  // Prompt-length step-up (>200K for Gemini 3 Pro: [2, 0.2, 0, 12] -> [4, 0.4, 0, 18])
+  assert.equal(getPromptBand(50_000), 'b0');
+  assert.equal(getPromptBand(250_000), 'b2');
+  assert.equal(getPromptBand(300_000), 'b3');
+  assert.ok(getModelPriceSpec('gemini-3-pro')?.longAt === 200_000);
+  const shortPro = estimateCostUsd('gemini-3-pro', { inputTokens: 100_000, outputTokens: 10_000 });
+  const longPro = estimateCostUsd('gemini-3-pro', { inputTokens: 250_000, outputTokens: 10_000 });
+  assert.equal(shortPro, 0.32);
+  assert.equal(longPro, 1.18);
 });
 
 test('proto-wire gracefully degrades on empty, corrupted, or truncated blobs', () => {

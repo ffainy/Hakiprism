@@ -141,6 +141,54 @@ function addToMap(obj, key, delta = 1) {
 }
 
 /**
+ * Deduplicates transcript JSONL rows by explicit `step_index`, keeping the latest
+ * appended revision at each index (protecting against rewind / undo double-counting).
+ * Rows without a valid integer `step_index` retain their append order.
+ */
+export function dedupeTranscriptRows(rawRows) {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) return [];
+  const indexed = new Map();
+  const unindexed = [];
+  for (const row of rawRows) {
+    if (!row || typeof row !== 'object') continue;
+    const rawIdx = row.step_index;
+    if (
+      rawIdx !== undefined &&
+      rawIdx !== null &&
+      rawIdx !== '' &&
+      Number.isInteger(Number(rawIdx)) &&
+      Number(rawIdx) >= 0
+    ) {
+      indexed.set(Number(rawIdx), row);
+    } else {
+      unindexed.push(row);
+    }
+  }
+  if (indexed.size === 0) return unindexed;
+  const ordered = [...indexed.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, row]) => row);
+  return unindexed.length > 0 ? [...ordered, ...unindexed] : ordered;
+}
+
+function createDailyBucket() {
+  return {
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    calls: 0,
+    turns: 0,
+    toolCalls: 0,
+    checkpoints: 0,
+    errors: 0,
+    activeMs: 0,
+    costUsd: 0,
+    models: {},
+  };
+}
+
+/**
  * Lightweight single-pass rollup for the incremental SQLite overview cache.
  * Does NOT retain message bodies or tool outputs in memory.
  */
@@ -149,6 +197,18 @@ export function summarizeTranscriptFile(filePath) {
   const stat = statSync(filePath);
   const raw = readFileSync(filePath, 'utf8');
   const lines = raw.split(/\r?\n/);
+
+  const parsedRows = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    try {
+      parsedRows.push(JSON.parse(line));
+    } catch {
+      continue;
+    }
+  }
+  const rows = dedupeTranscriptRows(parsedRows);
 
   const dailyBuckets = {};
   const modelTotals = {};
@@ -174,27 +234,30 @@ export function summarizeTranscriptFile(filePath) {
   let lastModel = '';
   let totalCostUsd = 0;
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let obj;
-    try {
-      obj = JSON.parse(line);
-    } catch {
-      continue;
-    }
+  for (let i = 0; i < rows.length; i += 1) {
+    const obj = rows[i];
 
     stepCount += 1;
     const ts = obj.created_at ? Date.parse(obj.created_at) : 0;
+    const day = Number.isFinite(ts) && ts > 0 ? localDateKey(ts) : 'unknown';
+    let stepActiveGap = 0;
     if (Number.isFinite(ts) && ts > 0) {
       if (!firstTs || ts < firstTs) firstTs = ts;
       if (ts > lastTs) lastTs = ts;
       if (prevStepTs > 0 && ts > prevStepTs) {
         const gap = ts - prevStepTs;
         // Count gaps up to 5 minutes as active session time
-        if (gap <= 5 * 60_000) activeMs += gap;
+        if (gap <= 5 * 60_000) {
+          activeMs += gap;
+          stepActiveGap = gap;
+        }
       }
       prevStepTs = ts;
+    }
+
+    if (day !== 'unknown' && stepActiveGap > 0) {
+      const b = (dailyBuckets[day] ||= createDailyBucket());
+      b.activeMs += stepActiveGap;
     }
 
     const type = obj.type;
@@ -202,17 +265,8 @@ export function summarizeTranscriptFile(filePath) {
       turnCount += 1;
       const slash = extractSlashSkillFromUserText(obj.content);
       if (slash) addToMap(skillTally, slash, 1);
-      const day = ts ? localDateKey(ts) : 'unknown';
       if (day !== 'unknown') {
-        const b = (dailyBuckets[day] ||= {
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          outputTokens: 0,
-          calls: 0,
-          turns: 0,
-          costUsd: 0,
-        });
+        const b = (dailyBuckets[day] ||= createDailyBucket());
         b.turns += 1;
       }
     } else if (type === 'PLANNER_RESPONSE') {
@@ -231,7 +285,6 @@ export function summarizeTranscriptFile(filePath) {
 
       const model = String(obj.model || 'unknown').trim() || 'unknown';
       lastModel = model;
-      const day = ts ? localDateKey(ts) : 'unknown';
       const cost = estimateCostUsd(model, {
         inputTokens: inTok,
         cacheReadTokens: cacheTok,
@@ -258,48 +311,69 @@ export function summarizeTranscriptFile(filePath) {
       mRec.outputTokens += outTok;
       mRec.costUsd = Math.round((mRec.costUsd + cost) * 10_000) / 10_000;
 
+      const stepTools = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
+      let validToolCount = 0;
+      for (const tc of stepTools) {
+        const tName = String(tc?.name || '').trim();
+        if (!tName) continue;
+        validToolCount += 1;
+        toolCallCount += 1;
+        addToMap(toolTally, tName, 1);
+
+        const args = unwrapToolArgs(tc.args);
+        if (tName === 'read_file' || tName === 'view_file') {
+          const p = args.Path || args.AbsolutePath || args.path || '';
+          const sk = extractSkillFromReadPath(p);
+          if (sk) addToMap(skillTally, sk, 1);
+        } else if (tName === 'run_command') {
+          const prog = extractShellProgram(args.CommandLine || args.command || '');
+          if (prog) addToMap(cmdTally, prog, 1);
+        }
+      }
+
       if (day !== 'unknown') {
-        const b = (dailyBuckets[day] ||= {
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          outputTokens: 0,
-          calls: 0,
-          turns: 0,
-          costUsd: 0,
-        });
+        const b = (dailyBuckets[day] ||= createDailyBucket());
         b.inputTokens += inTok;
         b.cacheReadTokens += cacheTok;
         b.cacheWriteTokens += cacheWriteTok;
         b.outputTokens += outTok;
         b.calls += 1;
+        b.toolCalls += validToolCount;
         b.costUsd = Math.round((b.costUsd + cost) * 10_000) / 10_000;
-      }
 
-      if (Array.isArray(obj.tool_calls)) {
-        for (const tc of obj.tool_calls) {
-          const tName = String(tc?.name || '').trim();
-          if (!tName) continue;
-          toolCallCount += 1;
-          addToMap(toolTally, tName, 1);
-
-          const args = unwrapToolArgs(tc.args);
-          if (tName === 'read_file' || tName === 'view_file') {
-            const p = args.Path || args.AbsolutePath || args.path || '';
-            const sk = extractSkillFromReadPath(p);
-            if (sk) addToMap(skillTally, sk, 1);
-          } else if (tName === 'run_command') {
-            const prog = extractShellProgram(args.CommandLine || args.command || '');
-            if (prog) addToMap(cmdTally, prog, 1);
-          }
-        }
+        const dm = (b.models[model] ||= {
+          calls: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+        });
+        dm.calls += 1;
+        dm.inputTokens += inTok;
+        dm.cacheReadTokens += cacheTok;
+        dm.cacheWriteTokens += cacheWriteTok;
+        dm.outputTokens += outTok;
+        dm.costUsd = Math.round((dm.costUsd + cost) * 10_000) / 10_000;
       }
     } else if (type === 'CHECKPOINT') {
       checkpointCount += 1;
+      if (day !== 'unknown') {
+        const b = (dailyBuckets[day] ||= createDailyBucket());
+        b.checkpoints += 1;
+      }
     } else if (type === 'ERROR_MESSAGE') {
       errorCount += 1;
+      if (day !== 'unknown') {
+        const b = (dailyBuckets[day] ||= createDailyBucket());
+        b.errors += 1;
+      }
     } else if (type === 'GENERIC' && typeof obj.exit_code === 'number' && obj.exit_code !== 0) {
       errorCount += 1;
+      if (day !== 'unknown') {
+        const b = (dailyBuckets[day] ||= createDailyBucket());
+        b.errors += 1;
+      }
     }
   }
 
@@ -346,16 +420,17 @@ export function parseConversationTranscript(conversationId, { preferFull = false
   const raw = readFileSync(filePath, 'utf8');
   const lines = raw.split(/\r?\n/);
 
-  const rawSteps = [];
+  const rawParsed = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
     if (!line) continue;
     try {
-      rawSteps.push(JSON.parse(line));
+      rawParsed.push(JSON.parse(line));
     } catch {
       // skip malformed line
     }
   }
+  const rawSteps = dedupeTranscriptRows(rawParsed);
 
   const steps = [];
   let currentTurn = 0;
@@ -478,6 +553,8 @@ export function parseConversationTranscript(conversationId, { preferFull = false
         toolArgs: paired?.args || null,
         plannerStepIndex: paired?.plannerStepIndex ?? null,
         skillName,
+        startedMs: parsedTs.createdMs,
+        completedMs: parsedTs.completedMs,
         durationMs: parsedTs.durationMs,
         content: parsedTs.body,
         rawContentLength: String(r.content || '').length,

@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { getAgyPaths, getIndexDbPath } from './paths.mjs';
 import { parseConversationTranscript, summarizeTranscriptFile } from './transcript.mjs';
 
-const INDEX_SCHEMA_VERSION = 2;
+const INDEX_SCHEMA_VERSION = 3;
 const LRU_MAX_ENTRIES = 3;
 const LRU_IDLE_MS = 5 * 60_000;
 

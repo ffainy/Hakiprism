@@ -18,7 +18,7 @@ import {
 } from '../src/core/pricing.mjs';
 import { decodeGenMetadataBlob, parseWireFields, readLatestPromptAudit } from '../src/core/proto-wire.mjs';
 import { classifyRates, summarizeRates } from '../src/core/rate-quality.mjs';
-import { handlePrismRoute } from '../src/core/service.mjs';
+import { handlePrismRoute, unionDurationMs } from '../src/core/service.mjs';
 import { listConversationSummaries, normalizeWorkspaceUri } from '../src/core/summaries.mjs';
 import {
   extractShellProgram,
@@ -419,6 +419,132 @@ test('response-only TPS calculation and anomaly quarantine (retry, tool-window, 
   assert.equal(summary.avgTps, 100);
   assert.equal(summary.latestRateStatus, 'unreliable');
   assert.equal(summary.latestTps, null);
+});
+
+test('parallel tool wall-clock union, exact cross-day buckets, and rewind/LS dedupe', async () => {
+  // Overlapping intervals [1000, 5000], [2000, 6000], [8000, 9000] => union = 5000 + 1000 = 6000ms (not 9000ms)
+  assert.equal(
+    unionDurationMs([
+      [1000, 5000],
+      [2000, 6000],
+      [8000, 9000],
+    ]),
+    6000,
+  );
+
+  // LS generator dedupe by responseId + conflicting duplicate-scope flagging
+  const dedupedLs = fetchGeneratorMetadataFromList([
+    {
+      stepIndices: [1],
+      chatModel: {
+        responseModel: 'gemini-4-neon-high',
+        streamingDuration: '1.0s',
+        usage: { apiProvider: 'GOOGLE_GEMINI', responseId: 'req-abc', inputTokens: 100, outputTokens: 50 },
+      },
+    },
+    {
+      stepIndices: [1],
+      chatModel: {
+        responseModel: 'gemini-4-neon-high',
+        streamingDuration: '1.0s',
+        usage: { apiProvider: 'GOOGLE_GEMINI', responseId: 'req-abc', inputTokens: 100, outputTokens: 99 },
+      },
+    },
+  ]);
+  assert.equal(dedupedLs.calls.length, 1);
+  assert.ok(dedupedLs.calls[0].rateReasons.includes('duplicate-scope'));
+
+  // Cross-day session with rewind duplicate step_index and parallel tools
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-step4-'));
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+  try {
+    const convId = 'step4-conv-001';
+    const logsDir = join(tmpRoot, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tp = join(logsDir, 'transcript.jsonl');
+    const lines = [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-12-20T04:00:00Z',
+        content: '<USER_REQUEST>Day 1 Gemini</USER_REQUEST>',
+      },
+      // Rewound attempt at step_index 1 (must be superseded by second step_index 1)
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-20T04:00:02Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 99999,
+        output_tokens: 999,
+        content: 'Old rewound branch',
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-20T04:00:05Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 1000,
+        output_tokens: 100,
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"a.ts"' } },
+          { name: 'read_file', args: { Path: '"b.ts"' } },
+        ],
+      },
+      // Two parallel tools overlapping 10:00:05-10:00:09 and 10:00:06-10:00:10 => union 5s, sum 8s
+      {
+        step_index: 2,
+        type: 'GENERIC',
+        created_at: '2026-12-20T04:00:09Z',
+        content: 'Created At: 2026-12-20T12:00:05+08:00\nCompleted At: 2026-12-20T12:00:09+08:00\nok',
+      },
+      {
+        step_index: 3,
+        type: 'GENERIC',
+        created_at: '2026-12-20T04:00:10Z',
+        content: 'Created At: 2026-12-20T12:00:06+08:00\nCompleted At: 2026-12-20T12:00:10+08:00\nok',
+      },
+      // Day 2 switched to Claude with zero tools
+      {
+        step_index: 4,
+        type: 'USER_INPUT',
+        created_at: '2026-12-21T04:00:00Z',
+        content: '<USER_REQUEST>Day 2 Claude</USER_REQUEST>',
+      },
+      {
+        step_index: 5,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-21T04:00:03Z',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 2000,
+        output_tokens: 200,
+        content: 'Day 2 answer',
+      },
+    ];
+    writeFileSync(tp, lines.map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+    process.env.HAKIPRISM_AGY_ROOT = tmpRoot;
+
+    const rollup = summarizeTranscriptFile(tp);
+    // Rewound 99999 must NOT be counted
+    assert.equal(rollup.totalInputTokens, 3000);
+    assert.equal(rollup.plannerCalls, 2);
+
+    const detail = await handlePrismRoute('session.detail', { conversationId: convId, skipLs: true }, { store });
+    assert.equal(detail.timingStats.toolTotalMs, 5000);
+    assert.equal(detail.timingStats.toolCumulativeMs, 8000);
+
+    // Filter strictly to Day 2: must show ONLY Claude and 0 tool calls (no ratio leakage from Day 1)
+    const day2Overview = await handlePrismRoute('overview', { range: 'all', date: '2026-12-21' }, { store });
+    assert.equal(day2Overview.kpi.toolCalls, 0);
+    assert.equal(day2Overview.models.length, 1);
+    assert.equal(day2Overview.models[0].model, 'claude-sonnet-4-6');
+  } finally {
+    store.close();
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test('incremental SQLite index sync and live local AGY smoke verification', async () => {

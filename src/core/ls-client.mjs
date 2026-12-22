@@ -69,6 +69,7 @@ export function fetchGeneratorMetadataFromList(list) {
 
   const calls = [];
   const byStepIndex = new Map();
+  const seenById = new Map();
 
   for (let i = 0; i < list.length; i += 1) {
     const entry = list[i];
@@ -76,6 +77,39 @@ export function fetchGeneratorMetadataFromList(list) {
     if (!cm) continue;
 
     const usage = cm.usage || {};
+    const stepIndices = Array.isArray(entry.stepIndices)
+      ? entry.stepIndices.map((n) => Number(n)).filter((n) => Number.isFinite(n))
+      : [];
+
+    const dedupeId = usage.responseId
+      ? `response:${usage.apiProvider || ''}:${usage.responseId}`
+      : usage.messageId
+        ? `message:${usage.messageId}`
+        : `index:${i}`;
+
+    const signature = JSON.stringify([
+      usage.outputTokens,
+      usage.responseOutputTokens,
+      usage.thinkingOutputTokens,
+      parseGoDurationMs(cm.streamingDuration),
+      parseGoDurationMs(cm.timeToFirstToken),
+      cm.responseModel || '',
+      cm.model || '',
+      usage.model || '',
+    ]);
+
+    const existing = seenById.get(dedupeId);
+    if (existing) {
+      if (existing.signature !== signature && !existing.record.rateReasons.includes('duplicate-scope')) {
+        existing.record.rateReasons.push('duplicate-scope');
+      }
+      for (const sIdx of stepIndices) {
+        if (!existing.record.stepIndices.includes(sIdx)) existing.record.stepIndices.push(sIdx);
+        byStepIndex.set(sIdx, existing.record);
+      }
+      continue;
+    }
+
     const rawInput = parseTokenCount(usage.inputTokens);
     const rawCacheRead = usage.cacheReadTokens === undefined ? (rawInput !== null ? 0 : null) : parseTokenCount(usage.cacheReadTokens);
     const rawCacheWrite = usage.cacheWriteTokens === undefined ? (rawInput !== null ? 0 : null) : parseTokenCount(usage.cacheWriteTokens);
@@ -146,10 +180,6 @@ export function fetchGeneratorMetadataFromList(list) {
     const hasActualUsage =
       actualPromptTokens !== null && (actualPromptTokens > 0 || !(estimatedTokensUsed > 0));
 
-    const stepIndices = Array.isArray(entry.stepIndices)
-      ? entry.stepIndices.map((n) => Number(n)).filter((n) => Number.isFinite(n))
-      : [];
-
     const record = {
       callIndex: i,
       stepIndices,
@@ -188,6 +218,7 @@ export function fetchGeneratorMetadataFromList(list) {
     };
 
     calls.push(record);
+    seenById.set(dedupeId, { signature, record });
     for (const sIdx of stepIndices) {
       byStepIndex.set(sIdx, record);
     }

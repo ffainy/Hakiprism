@@ -96,6 +96,7 @@ export interface SessionDetailData {
     ttftTotalMs: number;
     streamingTotalMs: number;
     toolTotalMs: number;
+    toolCumulativeMs?: number;
     gapMs: number;
     medianTtftMs: number;
     medianTps: number;

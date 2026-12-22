@@ -139,7 +139,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
     const wsName = meta?.workspaceName || 'Unknown Workspace';
     workspaceSet.set(wsName, (workspaceSet.get(wsName) || 0) + 1);
 
-    // Compute in-range daily bucket attribution
+    // Compute in-range daily bucket attribution (exact per-day attribution where available)
     let rangeInput = 0;
     let rangeCache = 0;
     let rangeCacheWrite = 0;
@@ -147,6 +147,13 @@ function buildOverview(params = {}, store = sharedIndexStore) {
     let rangeCalls = 0;
     let rangeTurns = 0;
     let rangeCost = 0;
+    let rangeToolCalls = 0;
+    let rangeActiveMs = 0;
+    let rangeCheckpoints = 0;
+    let rangeErrors = 0;
+    let hasExactDayModels = false;
+    let hasExactDayStats = false;
+    const rangeModels = new Map();
     let matchedDate = false;
 
     for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
@@ -163,6 +170,33 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       rangeCalls += b.calls || 0;
       rangeTurns += b.turns || 0;
       rangeCost += b.costUsd || 0;
+      if (b.toolCalls !== undefined || b.activeMs !== undefined || b.checkpoints !== undefined || b.errors !== undefined) {
+        hasExactDayStats = true;
+        rangeToolCalls += b.toolCalls || 0;
+        rangeActiveMs += b.activeMs || 0;
+        rangeCheckpoints += b.checkpoints || 0;
+        rangeErrors += b.errors || 0;
+      }
+      if (b.models && typeof b.models === 'object') {
+        hasExactDayModels = true;
+        for (const [mName, mData] of Object.entries(b.models)) {
+          const prev = rangeModels.get(mName) || {
+            calls: 0,
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+          };
+          prev.calls += mData.calls || 0;
+          prev.inputTokens += mData.inputTokens || 0;
+          prev.cacheReadTokens += mData.cacheReadTokens || 0;
+          prev.cacheWriteTokens += mData.cacheWriteTokens || 0;
+          prev.outputTokens += mData.outputTokens || 0;
+          prev.costUsd = Math.round((prev.costUsd + (mData.costUsd || 0)) * 10_000) / 10_000;
+          rangeModels.set(mName, prev);
+        }
+      }
     }
 
     if (!matchedDate) continue;
@@ -203,10 +237,15 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       dailyMap.set(day, dRec);
     }
 
-    // Proportional scaling factor when a session spans across range boundary
+    // Fallback scaling only for legacy rollups lacking exact per-day model/tool/activeMs buckets
     const totalAllTok = rollup.totalTokens || 1;
     const rangeAllTok = rangeInput + rangeCache + rangeCacheWrite + rangeOutput;
     const ratio = range === 'all' && !filterDate ? 1 : Math.min(1, rangeAllTok / totalAllTok);
+
+    const sessionToolCalls = hasExactDayStats ? rangeToolCalls : Math.round((rollup.toolCallCount || 0) * ratio);
+    const sessionActiveMs = hasExactDayStats ? rangeActiveMs : Math.round((rollup.activeMs || 0) * ratio);
+    const sessionCheckpoints = hasExactDayStats ? rangeCheckpoints : (rollup.checkpointCount || 0);
+    const sessionErrors = hasExactDayStats ? rangeErrors : (rollup.errorCount || 0);
 
     kpiInput += rangeInput;
     kpiCacheRead += rangeCache;
@@ -214,13 +253,27 @@ function buildOverview(params = {}, store = sharedIndexStore) {
     kpiOutput += rangeOutput;
     kpiCalls += rangeCalls;
     kpiTurns += rangeTurns;
-    kpiToolCalls += Math.round((rollup.toolCallCount || 0) * ratio);
-    kpiActiveMs += Math.round((rollup.activeMs || 0) * ratio);
+    kpiToolCalls += sessionToolCalls;
+    kpiActiveMs += sessionActiveMs;
     kpiCostUsd += rangeCost;
-    kpiCheckpoints += rollup.checkpointCount || 0;
-    kpiErrors += rollup.errorCount || 0;
+    kpiCheckpoints += sessionCheckpoints;
+    kpiErrors += sessionErrors;
 
-    for (const [mName, mData] of Object.entries(rollup.modelTotals || {})) {
+    const modelSourceEntries = hasExactDayModels
+      ? [...rangeModels.entries()]
+      : Object.entries(rollup.modelTotals || {}).map(([mName, mData]) => [
+          mName,
+          {
+            calls: Math.max(1, Math.round((mData.calls || 0) * ratio)),
+            inputTokens: Math.round((mData.inputTokens || 0) * ratio),
+            cacheReadTokens: Math.round((mData.cacheReadTokens || 0) * ratio),
+            cacheWriteTokens: Math.round((mData.cacheWriteTokens || 0) * ratio),
+            outputTokens: Math.round((mData.outputTokens || 0) * ratio),
+            costUsd: (mData.costUsd || 0) * ratio,
+          },
+        ]);
+
+    for (const [mName, mData] of modelSourceEntries) {
       const cls = classifyModel(mName);
       const prev = modelMap.get(mName) || {
         model: mName,
@@ -235,12 +288,12 @@ function buildOverview(params = {}, store = sharedIndexStore) {
         outputTokens: 0,
         costUsd: 0,
       };
-      prev.calls += Math.max(1, Math.round((mData.calls || 0) * ratio));
-      prev.inputTokens += Math.round((mData.inputTokens || 0) * ratio);
-      prev.cacheReadTokens += Math.round((mData.cacheReadTokens || 0) * ratio);
-      prev.cacheWriteTokens += Math.round((mData.cacheWriteTokens || 0) * ratio);
-      prev.outputTokens += Math.round((mData.outputTokens || 0) * ratio);
-      prev.costUsd = Math.round((prev.costUsd + (mData.costUsd || 0) * ratio) * 10_000) / 10_000;
+      prev.calls += mData.calls || 0;
+      prev.inputTokens += mData.inputTokens || 0;
+      prev.cacheReadTokens += mData.cacheReadTokens || 0;
+      prev.cacheWriteTokens += mData.cacheWriteTokens || 0;
+      prev.outputTokens += mData.outputTokens || 0;
+      prev.costUsd = Math.round((prev.costUsd + (mData.costUsd || 0)) * 10_000) / 10_000;
       modelMap.set(mName, prev);
     }
 
@@ -284,9 +337,9 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       turns: rangeTurns || rollup.turnCount,
       steps: rollup.stepCount,
       calls: rangeCalls,
-      toolCalls: rollup.toolCallCount,
-      checkpoints: rollup.checkpointCount,
-      errors: rollup.errorCount,
+      toolCalls: sessionToolCalls,
+      checkpoints: sessionCheckpoints,
+      errors: sessionErrors,
       subagentCount: childCount,
       peakContext: rollup.peakContext,
       maxContextTokens: modelInfo.maxContextTokens,
@@ -297,7 +350,7 @@ function buildOverview(params = {}, store = sharedIndexStore) {
       totalTokens: rangeAllTok,
       cacheHitRate: cacheDenom > 0 ? Math.round((rangeCache / cacheDenom) * 1000) / 10 : null,
       costUsd: Math.round(rangeCost * 10_000) / 10_000,
-      activeMs: rollup.activeMs,
+      activeMs: sessionActiveMs,
     });
   }
 
@@ -364,6 +417,33 @@ function median(nums) {
   return valid.length % 2 === 1 ? valid[mid] : Math.round(((valid[mid - 1] + valid[mid]) / 2) * 10) / 10;
 }
 
+/**
+ * Merges overlapping [startMs, endMs] intervals to compute true wall-clock duration
+ * for parallel tool executions instead of double-counting concurrent calls.
+ */
+export function unionDurationMs(intervals) {
+  const valid = (Array.isArray(intervals) ? intervals : [])
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a)
+    .sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let curStart = null;
+  let curEnd = null;
+  for (const [a, b] of valid) {
+    if (curStart === null) {
+      curStart = a;
+      curEnd = b;
+    } else if (a <= curEnd) {
+      if (b > curEnd) curEnd = b;
+    } else {
+      total += curEnd - curStart;
+      curStart = a;
+      curEnd = b;
+    }
+  }
+  if (curStart !== null) total += curEnd - curStart;
+  return Math.round(total);
+}
+
 async function buildSessionDetail(
   conversationId,
   { store = sharedIndexStore, skipLs = false, lsMetaOverride = null } = {},
@@ -408,7 +488,9 @@ async function buildSessionDetail(
   let hasExactSplit = false;
   let totalTtftMs = 0;
   let totalStreamingMs = 0;
-  let totalToolMs = 0;
+  let totalToolCumulativeMs = 0;
+  let fallbackToolMs = 0;
+  const toolIntervals = [];
   let totalCostUsd = 0;
   let peakContext = 0;
   let lastActualPoint = null;
@@ -450,7 +532,12 @@ async function buildSessionDetail(
       cumInjectedTok += s.estimatedTokens || 0;
     } else if (s.type === 'GENERIC') {
       cumToolIoTok += s.estimatedTokens || 0;
-      if (s.durationMs) totalToolMs += s.durationMs;
+      if (s.durationMs) totalToolCumulativeMs += s.durationMs;
+      if (Number.isFinite(s.startedMs) && Number.isFinite(s.completedMs) && s.completedMs >= s.startedMs) {
+        toolIntervals.push([s.startedMs, s.completedMs]);
+      } else if (s.durationMs) {
+        fallbackToolMs += s.durationMs;
+      }
       if (typeof s.exitCode === 'number' && s.exitCode !== 0) {
         milestones.push({
           stepIndex: s.stepIndex,
@@ -695,8 +782,9 @@ async function buildSessionDetail(
   const totalPromptSum = totalInput + totalCacheRead + totalCacheWrite;
   const overallCacheHitRate =
     totalPromptSum > 0 ? Math.round((totalCacheRead / totalPromptSum) * 1000) / 10 : null;
+  const totalToolWallMs = unionDurationMs(toolIntervals) + fallbackToolMs;
   const modelTotalMs = Math.round(totalTtftMs + totalStreamingMs);
-  const gapMs = Math.max(0, activeMs - modelTotalMs - totalToolMs);
+  const gapMs = Math.max(0, activeMs - modelTotalMs - totalToolWallMs);
 
   const subagentChildren = summaries.childrenByParent.get(safeId) || [];
   const hasFamily = subagentChildren.length > 0 || Boolean(meta?.parentConversationId);
@@ -746,7 +834,8 @@ async function buildSessionDetail(
       activeMs,
       ttftTotalMs: Math.round(totalTtftMs),
       streamingTotalMs: Math.round(totalStreamingMs),
-      toolTotalMs: Math.round(totalToolMs),
+      toolTotalMs: Math.round(totalToolWallMs),
+      toolCumulativeMs: Math.round(totalToolCumulativeMs),
       gapMs: Math.round(gapMs),
       medianTtftMs: median(ttfts),
       medianTps: rateSummary.medianTps,

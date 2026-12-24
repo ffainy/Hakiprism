@@ -22,11 +22,21 @@ Hakiprism refracts Antigravity conversations into clear engineering insights wit
 ## Repository Layout
 
 - `src/core/`: Pure Node.js data engine (`paths`, `pricing`, `summaries`, `transcript`, `ls-client`, `proto-wire`, `activity`, `index-db`, `service`)
-- `src/ui/`: Shared Preact + TypeScript UI, split transports (`transport-sidecar.ts`, `transport-mcp.ts`), theme bridge (`theme-sync.ts`), and view components
+- `src/ui/`: Shared Preact + TypeScript UI, split transports (`transport-sidecar.ts`, `transport-mcp.ts`), theme bridge (`theme-sync.ts`), i18n (`i18n/`), and view components
 - `scripts/`: `build.mjs` (dual `esbuild` pipeline) and `mcp-server.mjs` (stdio MCP server)
 - `sidecars/prism/`: `sidecar.json` and `main.mjs` (`sidecar_sdk` HTTP API + ETag + `/healthz` watchdog)
 - `skills/prism/SKILL.md`: `/prism` inline snapshot skill
 - `tests/`: `node:test` unit, integration, and 360-step stress tests
+
+## Internationalization (i18n)
+
+The UI ships with **English** and **简体中文** (`zh-CN`) locales. The active locale is resolved in this order:
+
+1. `?lang=zh` / `?lang=en` query parameter
+2. `hakiprism.locale` value in `localStorage`
+3. Browser `navigator.language` (falls back to `en`)
+
+Use the language pill in the header to switch at runtime; the choice is persisted and `<html lang>` is updated automatically. UI copy lives in `src/ui/i18n/en.ts` and `src/ui/i18n/zh-CN.ts` via `t('key', { vars })` from `src/ui/i18n/index.ts` (`zh-CN.ts` is type-checked against every key in `en.ts`). Fixed strings returned by the core engine are mapped to localized copy at render time in `src/ui/i18n/core-text.ts`.
 
 ## Development & Verification
 

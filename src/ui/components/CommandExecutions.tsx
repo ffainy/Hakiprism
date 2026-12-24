@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'preact/hooks';
 import { fmtMs } from '../format';
+import { useI18n, type TranslationKey } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { SessionActivityData } from '../types';
+
+const COMMAND_STATUS_KEY = {
+  all: 'commands.status.all',
+  success: 'commands.status.success',
+  failed: 'commands.status.failed',
+  background: 'commands.status.background',
+  unknown: 'commands.status.unknown',
+} as const satisfies Record<string, TranslationKey>;
 
 interface CommandExecutionsProps {
   transport: PrismTransport;
@@ -10,6 +19,7 @@ interface CommandExecutionsProps {
 }
 
 export function CommandExecutions({ transport, conversationId, onJumpStep }: CommandExecutionsProps) {
+  const { t } = useI18n();
   const [data, setData] = useState<SessionActivityData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -30,13 +40,13 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
   if (loading) {
     return (
       <section class="hp-card">
-        <h2>Command Executions</h2>
-        <p class="hp-empty">Scanning shell command history...</p>
+        <h2>{t('commands.title')}</h2>
+        <p class="hp-empty">{t('commands.scanning')}</p>
       </section>
     );
   }
 
-  if (error) return <div class="hp-alert">Commands error: {error}</div>;
+  if (error) return <div class="hp-alert">{t('commands.error', { error })}</div>;
 
   const totals = data?.commandTotals;
   const programs = data?.commandPrograms || [];
@@ -56,14 +66,17 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
         <section class="hp-card">
           <div class="hp-card-head hp-wrap">
             <h2>
-              Programs Executed ({totals?.total ?? 0} runs · {fmtMs(totals?.totalDurationMs)})
+              {t('commands.programs', {
+                runs: totals?.total ?? 0,
+                duration: fmtMs(totals?.totalDurationMs),
+              })}
             </h2>
             <div class="hp-toolbar-inline">
-              <span class="hp-pill tone-ok">OK {totals?.succeeded ?? 0}</span>
-              <span class="hp-pill tone-err">Fail {totals?.failed ?? 0}</span>
+              <span class="hp-pill tone-ok">{t('commands.ok', { count: totals?.succeeded ?? 0 })}</span>
+              <span class="hp-pill tone-err">{t('commands.fail', { count: totals?.failed ?? 0 })}</span>
               {programFilter && (
                 <button type="button" class="hp-mini-pill accent" onClick={() => setProgramFilter(null)}>
-                  Program: {programFilter} ✕
+                  {t('commands.programFilter', { name: programFilter })}
                 </button>
               )}
             </div>
@@ -95,7 +108,7 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
       {/* Command Log */}
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>Command Log ({visibleCmds.length})</h2>
+          <h2>{t('commands.log', { count: visibleCmds.length })}</h2>
           <div class="hp-seg-group">
             {(['all', 'success', 'failed'] as const).map((st) => (
               <button
@@ -104,14 +117,14 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
                 class={`hp-seg-btn ${statusFilter === st ? 'active' : ''}`}
                 onClick={() => setStatusFilter(st)}
               >
-                {st}
+                {t(COMMAND_STATUS_KEY[st])}
               </button>
             ))}
           </div>
         </div>
 
         {visibleCmds.length === 0 ? (
-          <p class="hp-empty">No matching shell commands.</p>
+          <p class="hp-empty">{t('commands.empty')}</p>
         ) : (
           <div class="hp-browser-list">
             {visibleCmds.map((cmd, idx) => {
@@ -126,7 +139,9 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
                     onClick={() => setExpandedIdx(isOpen ? null : idx)}
                   >
                     <span class={`hp-pill ${tone}`}>
-                      {cmd.exitCode !== null ? `exit ${cmd.exitCode}` : cmd.status}
+                      {cmd.exitCode !== null
+                        ? t('commands.exit', { code: cmd.exitCode })
+                        : t(COMMAND_STATUS_KEY[cmd.status])}
                     </span>
                     <span class="hp-pill">{cmd.program}</span>
                     <span class="hp-browser-title hp-mono" title={cmd.commandLine}>
@@ -141,16 +156,16 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
                   {isOpen && (
                     <div class="hp-browser-body">
                       <div class="hp-card-head">
-                        <span class="hp-subblock-label">Command Line</span>
+                        <span class="hp-subblock-label">{t('commands.commandLine')}</span>
                         <button type="button" class="hp-mini-pill" onClick={() => onJumpStep(cmd.stepIndex)}>
-                          Inspect Step #{cmd.stepIndex} →
+                          {t('commands.inspect', { step: cmd.stepIndex })}
                         </button>
                       </div>
                       <pre class="hp-code wrap">{cmd.commandLine}</pre>
                       {cmd.outputPreview && (
                         <div class="hp-subblock">
                           <span class="hp-subblock-label">
-                            Output Preview ({cmd.outputChars.toLocaleString()} chars)
+                            {t('commands.outputPreview', { chars: cmd.outputChars.toLocaleString() })}
                           </span>
                           <pre class="hp-code wrap">{cmd.outputPreview}</pre>
                         </div>

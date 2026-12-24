@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
+import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { OverviewData, QuotaSummaryData } from '../types';
 
@@ -57,6 +58,7 @@ function buildHeatmapCells(heatmap: OverviewData['heatmap'], weeks = 16) {
 }
 
 export function OverviewDashboard({ transport, onSelectSession }: OverviewDashboardProps) {
+  const { t, locale } = useI18n();
   const [range, setRange] = useState<RangeKey>('30d');
   const [filterDate, setFilterDate] = useState<string | null>(null);
   const [filterTool, setFilterTool] = useState<string | null>(null);
@@ -115,8 +117,8 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
 
   // Debounce search input cleanly
   useEffect(() => {
-    const t = window.setTimeout(() => setAppliedQuery(queryInput.trim()), 260);
-    return () => clearTimeout(t);
+    const timer = window.setTimeout(() => setAppliedQuery(queryInput.trim()), 260);
+    return () => clearTimeout(timer);
   }, [queryInput]);
 
   const heatmapCells = useMemo(
@@ -152,9 +154,9 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
     (kpi?.inputTokens || 0) + (kpi?.cacheReadTokens || 0) + (kpi?.cacheWriteTokens || 0) + (kpi?.outputTokens || 0),
   );
   const donutSegments = [
-    { label: 'Cache Read', value: kpi?.cacheReadTokens || 0, color: 'var(--prism-user)' },
-    { label: 'Uncached In', value: (kpi?.inputTokens || 0) + (kpi?.cacheWriteTokens || 0), color: 'var(--prism-tools)' },
-    { label: 'Output', value: kpi?.outputTokens || 0, color: 'var(--prism-thinking)' },
+    { label: t('mix.cacheRead'), value: kpi?.cacheReadTokens || 0, color: 'var(--prism-user)' },
+    { label: t('mix.uncachedInput'), value: (kpi?.inputTokens || 0) + (kpi?.cacheWriteTokens || 0), color: 'var(--prism-tools)' },
+    { label: t('mix.output'), value: kpi?.outputTokens || 0, color: 'var(--prism-thinking)' },
   ];
 
   const totalModelTokens = Math.max(
@@ -172,10 +174,10 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         <div class="hp-seg-group">
           {(
             [
-              ['today', 'Today'],
-              ['7d', '7D'],
-              ['30d', '30D'],
-              ['all', 'All'],
+              ['today', t('range.today')],
+              ['7d', t('range.7d')],
+              ['30d', t('range.30d')],
+              ['all', t('range.all')],
             ] as Array<[RangeKey, string]>
           ).map(([key, label]) => (
             <button
@@ -194,12 +196,17 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
 
         <div class="hp-toolbar-inline">
           {(data?.sourceCounts?.cli || 0) > 0 && (
-            <div class="hp-seg-group" aria-label="Filter by source">
+            <div class="hp-seg-group" aria-label={t('overview.filterBySource')}>
               {(
                 [
-                  ['all', `All (${(data?.sourceCounts?.desktop || 0) + (data?.sourceCounts?.cli || 0)})`],
-                  ['desktop', `Desktop (${data?.sourceCounts?.desktop || 0})`],
-                  ['cli', `CLI (${data?.sourceCounts?.cli || 0})`],
+                  [
+                    'all',
+                    t('overview.source.all', {
+                      count: (data?.sourceCounts?.desktop || 0) + (data?.sourceCounts?.cli || 0),
+                    }),
+                  ],
+                  ['desktop', t('overview.source.desktop', { count: data?.sourceCounts?.desktop || 0 })],
+                  ['cli', t('overview.source.cli', { count: data?.sourceCounts?.cli || 0 })],
                 ] as Array<[SourceKey, string]>
               ).map(([key, label]) => (
                 <button
@@ -215,11 +222,14 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
           )}
           {data?.syncStats && (
             <span class="hp-dim hp-mono" style={{ fontSize: '11px' }}>
-              {data.syncStats.scanned} indexed · {data.syncStats.durationMs}ms
+              {t('overview.syncStats', {
+                scanned: data.syncStats.scanned,
+                ms: data.syncStats.durationMs,
+              })}
             </span>
           )}
           <button type="button" class="hp-btn" onClick={() => void fetchOverview()} disabled={loading}>
-            {loading ? 'Syncing...' : 'Refresh'}
+            {loading ? t('overview.syncing') : t('overview.refresh')}
           </button>
         </div>
       </div>
@@ -227,52 +237,52 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       {/* Active cross-filters banner */}
       {hasFilters && (
         <div class="hp-active-filters">
-          <span class="hp-dim" style={{ fontSize: '11.5px' }}>Active filters:</span>
+          <span class="hp-dim" style={{ fontSize: '11.5px' }}>{t('overview.activeFilters')}</span>
           {filterDate && (
             <button type="button" class="hp-mini-pill accent" onClick={() => setFilterDate(null)}>
-              Date: {filterDate} ✕
+              {t('overview.filter.date', { value: filterDate })}
             </button>
           )}
           {filterWorkspace && (
             <button type="button" class="hp-mini-pill accent" onClick={() => setFilterWorkspace(null)}>
-              Workspace: {filterWorkspace} ✕
+              {t('overview.filter.workspace', { value: filterWorkspace })}
             </button>
           )}
           {filterTool && (
             <button type="button" class="hp-mini-pill accent" onClick={() => setFilterTool(null)}>
-              Tool: {filterTool} ✕
+              {t('overview.filter.tool', { value: filterTool })}
             </button>
           )}
           {filterSkill && (
             <button type="button" class="hp-mini-pill accent" onClick={() => setFilterSkill(null)}>
-              Skill: {filterSkill} ✕
+              {t('overview.filter.skill', { value: filterSkill })}
             </button>
           )}
           {filterCmd && (
             <button type="button" class="hp-mini-pill accent" onClick={() => setFilterCmd(null)}>
-              Cmd: {filterCmd} ✕
+              {t('overview.filter.cmd', { value: filterCmd })}
             </button>
           )}
           {appliedQuery && (
             <button type="button" class="hp-mini-pill accent" onClick={() => { setQueryInput(''); setAppliedQuery(''); }}>
-              Query: "{appliedQuery}" ✕
+              {t('overview.filter.query', { value: appliedQuery })}
             </button>
           )}
           <button type="button" class="hp-mini-pill" onClick={clearAllFilters}>
-            Clear All
+            {t('overview.clearAll')}
           </button>
         </div>
       )}
 
-      {error && <div class="hp-alert">Overview error: {error}</div>}
+      {error && <div class="hp-alert">{t('overview.error', { error })}</div>}
 
       {/* Account Quota & Burn Rate Strip (shown only when LS quota RPC is available) */}
       {quota?.available && quota.groups.length > 0 && (
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Account Quota & Burn Rate</h2>
+            <h2>{t('quota.title')}</h2>
             <button type="button" class="hp-mini-pill" onClick={() => void fetchQuota(true)}>
-              Refresh Quota
+              {t('quota.refresh')}
             </button>
           </div>
           <div class="hp-kpi-grid">
@@ -294,9 +304,9 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   return (
                     <div key={wk} style={{ marginTop: '6px' }}>
                       <div class="hp-rank-top" style={{ fontSize: '11.5px' }}>
-                        <span>{wk === '5h' ? '5h Window' : 'Weekly'}</span>
+                        <span>{wk === '5h' ? t('quota.window.5h') : t('quota.window.weekly')}</span>
                         <span class="hp-mono" style={{ color: tone }}>
-                          {pct !== null ? `${pct}% left` : 'n/a'}
+                          {pct !== null ? t('quota.percentLeft', { pct }) : t('quota.na')}
                         </span>
                       </div>
                       <div class="hp-bar-bg">
@@ -306,11 +316,16 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                         {cal?.calibrated && cal.estimatedFullTokens
                           ? `≈${fmtTokens(cal.remainingTokens || 0)} / ${fmtTokens(cal.estimatedFullTokens)}`
                           : win.resetAt
-                            ? `Resets ${new Date(win.resetAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                            : 'Calibrating...'}
+                            ? t('quota.resets', {
+                                time: new Date(win.resetAt).toLocaleTimeString(locale, {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                }),
+                              })
+                            : t('quota.calibrating')}
                         {cal?.burnRatePctPerHour ? ` · ${cal.burnRatePctPerHour}%/h` : ''}
                         {cal?.etaDepletionMs && cal.depletesBeforeReset
-                          ? ` · ETA ${fmtMs(cal.etaDepletionMs)}`
+                          ? t('quota.eta', { duration: fmtMs(cal.etaDepletionMs) })
                           : ''}
                       </div>
                     </div>
@@ -326,34 +341,38 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       {kpi && (
         <div class="hp-kpi-grid">
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">Total Tokens</span>
+            <span class="hp-kpi-label">{t('kpi.totalTokens')}</span>
             <strong class="hp-kpi-val">{fmtTokens(kpi.totalTokens)}</strong>
-            <span class="hp-kpi-sub">In {fmtTokens(kpi.inputTokens)} · Out {fmtTokens(kpi.outputTokens)}</span>
+            <span class="hp-kpi-sub">
+              {t('kpi.inOut', { input: fmtTokens(kpi.inputTokens), output: fmtTokens(kpi.outputTokens) })}
+            </span>
           </div>
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">Cache Hit Rate</span>
+            <span class="hp-kpi-label">{t('kpi.cacheHitRate')}</span>
             <strong class="hp-kpi-val hp-val-ok">{kpi.cacheHitRate !== null ? `${kpi.cacheHitRate}%` : '—'}</strong>
-            <span class="hp-kpi-sub">Saved {fmtTokens(kpi.cacheSavedTokens)} tok</span>
+            <span class="hp-kpi-sub">{t('kpi.saved', { tokens: fmtTokens(kpi.cacheSavedTokens) })}</span>
           </div>
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">Sessions & Turns</span>
+            <span class="hp-kpi-label">{t('kpi.sessionsTurns')}</span>
             <strong class="hp-kpi-val">{kpi.sessions}</strong>
-            <span class="hp-kpi-sub">{kpi.turns} turns · {kpi.calls} calls</span>
+            <span class="hp-kpi-sub">{t('kpi.sessionsSub', { turns: kpi.turns, calls: kpi.calls })}</span>
           </div>
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">Tool Executions</span>
-            <strong class="hp-kpi-val">{kpi.toolCalls.toLocaleString()}</strong>
-            <span class="hp-kpi-sub">{kpi.checkpoints} compactions · {kpi.errors} errs</span>
+            <span class="hp-kpi-label">{t('kpi.toolExecutions')}</span>
+            <strong class="hp-kpi-val">{kpi.toolCalls.toLocaleString(locale)}</strong>
+            <span class="hp-kpi-sub">
+              {t('kpi.toolExecutionsSub', { checkpoints: kpi.checkpoints, errors: kpi.errors })}
+            </span>
           </div>
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">Active Duration</span>
+            <span class="hp-kpi-label">{t('kpi.activeDuration')}</span>
             <strong class="hp-kpi-val">{fmtMs(kpi.activeMs)}</strong>
-            <span class="hp-kpi-sub">Across matched sessions</span>
+            <span class="hp-kpi-sub">{t('kpi.activeDurationSub')}</span>
           </div>
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">API Ref Value</span>
+            <span class="hp-kpi-label">{t('kpi.apiRefValue')}</span>
             <strong class="hp-kpi-val">≈{fmtUsd(kpi.costUsd)}</strong>
-            <span class="hp-kpi-sub">Public rate estimate</span>
+            <span class="hp-kpi-sub">{t('kpi.apiRefValueSub')}</span>
           </div>
         </div>
       )}
@@ -362,18 +381,18 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       <div class="hp-grid">
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Daily Token Usage ({daily.length} days)</h2>
+            <h2>{t('daily.title', { days: daily.length })}</h2>
             <div class="hp-legend">
-              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-user)' }} />Cache</span>
-              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-tools)' }} />Input</span>
-              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-thinking)' }} />Output</span>
+              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-user)' }} />{t('daily.legend.cache')}</span>
+              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-tools)' }} />{t('daily.legend.input')}</span>
+              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-thinking)' }} />{t('daily.legend.output')}</span>
             </div>
           </div>
           {daily.length === 0 ? (
-            <p class="hp-empty">No usage data in selected period.</p>
+            <p class="hp-empty">{t('daily.empty')}</p>
           ) : (
             <div class="hp-chart-wrap">
-              <svg viewBox="0 0 520 156" class="hp-svg-chart" role="img" aria-label="Daily token usage">
+              <svg viewBox="0 0 520 156" class="hp-svg-chart" role="img" aria-label={t('daily.aria')}>
                 {[0, 0.5, 1].map((f) => {
                   const y = 14 + (1 - f) * 116;
                   return (
@@ -405,7 +424,15 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                       style={{ cursor: 'pointer' }}
                       onClick={() => setFilterDate(isSel ? null : d.date)}
                     >
-                      <title>{`${d.date}\nTotal: ${fmtTokens(d.inputTokens + d.cacheReadTokens + d.outputTokens)}\nCache: ${fmtTokens(d.cacheReadTokens)} · In: ${fmtTokens(d.inputTokens)} · Out: ${fmtTokens(d.outputTokens)}`}</title>
+                      <title>
+                        {t('daily.tooltip', {
+                          date: d.date,
+                          total: fmtTokens(d.inputTokens + d.cacheReadTokens + d.outputTokens),
+                          cache: fmtTokens(d.cacheReadTokens),
+                          input: fmtTokens(d.inputTokens),
+                          output: fmtTokens(d.outputTokens),
+                        })}
+                      </title>
                       {hCache > 0 && <rect x={x} y={yCache} width={bw} height={hCache} fill="var(--prism-user)" opacity={isSel ? 1 : 0.85} />}
                       {hIn > 0 && <rect x={x} y={yIn} width={bw} height={hIn} fill="var(--prism-tools)" opacity={isSel ? 1 : 0.85} />}
                       {hOut > 0 && <rect x={x} y={yOut} width={bw} height={hOut} fill="var(--prism-thinking)" opacity={isSel ? 1 : 0.9} />}
@@ -426,8 +453,8 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         {/* Activity Heatmap (16 weeks) */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Activity Heatmap (16 Weeks)</h2>
-            <span class="hp-dim" style={{ fontSize: '11px' }}>Click any day to filter</span>
+            <h2>{t('heatmap.title')}</h2>
+            <span class="hp-dim" style={{ fontSize: '11px' }}>{t('heatmap.hint')}</span>
           </div>
           <div class="hp-heatmap-grid">
             {heatmapCells.map((cell) => (
@@ -436,7 +463,11 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                 type="button"
                 disabled={cell.future}
                 class={`hp-heat-cell lv-${cell.level} ${filterDate === cell.date ? 'selected' : ''} ${cell.future ? 'future' : ''}`}
-                title={`${cell.date}: ${fmtTokens(cell.tokens)} tok (${cell.calls} calls)`}
+                title={t('heatmap.tooltip', {
+                  date: cell.date,
+                  tokens: fmtTokens(cell.tokens),
+                  calls: cell.calls,
+                })}
                 onClick={() => setFilterDate(filterDate === cell.date ? null : cell.date)}
               />
             ))}
@@ -444,7 +475,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
 
           {/* Compact Token Mix Donut + Model Distribution */}
           <div class="hp-mix-row">
-            <svg width="78" height="78" viewBox="0 0 80 80" class="hp-donut" aria-label="Token mix">
+            <svg width="78" height="78" viewBox="0 0 80 80" class="hp-donut" aria-label={t('donut.aria')}>
               {(() => {
                 const r = 28;
                 const circ = 2 * Math.PI * r;
@@ -505,42 +536,42 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       {/* Three-Dimensional Cross-Filter Rankings */}
       <div class="hp-stats-grid">
         <section class="hp-card">
-          <h2>Top Tools & MCP ({data?.topTools.length ?? 0})</h2>
+          <h2>{t('rankings.topTools', { count: data?.topTools.length ?? 0 })}</h2>
           <div class="hp-rank-list">
-            {(data?.topTools || []).slice(0, 8).map((t) => {
+            {(data?.topTools || []).slice(0, 8).map((tool) => {
               const maxC = data?.topTools[0]?.count || 1;
-              const active = filterTool === t.name;
+              const active = filterTool === tool.name;
               return (
                 <button
-                  key={t.name}
+                  key={tool.name}
                   type="button"
                   class={`hp-rank-btn ${active ? 'selected-rank' : ''}`}
-                  onClick={() => setFilterTool(active ? null : t.name)}
+                  onClick={() => setFilterTool(active ? null : tool.name)}
                 >
                   <div class="hp-rank-top">
                     <span class="hp-rank-label hp-mono">
-                      {t.kind === 'mcp' && <span class="hp-pill" style={{ marginRight: '5px' }}>MCP</span>}
-                      {t.name}
+                      {tool.kind === 'mcp' && <span class="hp-pill" style={{ marginRight: '5px' }}>MCP</span>}
+                      {tool.name}
                     </span>
-                    <span class="hp-mono hp-dim">{t.count}</span>
+                    <span class="hp-mono hp-dim">{tool.count}</span>
                   </div>
                   <div class="hp-bar-bg">
                     <span
                       style={{
-                        width: `${(t.count / maxC) * 100}%`,
-                        background: t.kind === 'mcp' ? 'var(--prism-injected)' : 'var(--prism-tools)',
+                        width: `${(tool.count / maxC) * 100}%`,
+                        background: tool.kind === 'mcp' ? 'var(--prism-injected)' : 'var(--prism-tools)',
                       }}
                     />
                   </div>
                 </button>
               );
             })}
-            {(data?.topTools || []).length === 0 && <p class="hp-empty">No tool calls recorded.</p>}
+            {(data?.topTools || []).length === 0 && <p class="hp-empty">{t('rankings.noTools')}</p>}
           </div>
         </section>
 
         <section class="hp-card">
-          <h2>Top Skills Activated ({data?.topSkills.length ?? 0})</h2>
+          <h2>{t('rankings.topSkills', { count: data?.topSkills.length ?? 0 })}</h2>
           <div class="hp-rank-list">
             {(data?.topSkills || []).slice(0, 8).map((sk) => {
               const maxC = data?.topSkills[0]?.count || 1;
@@ -554,7 +585,9 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                 >
                   <div class="hp-rank-top">
                     <span class="hp-rank-label hp-mono">{sk.name}</span>
-                    <span class="hp-mono hp-dim">{sk.count} · {sk.sessions}s</span>
+                    <span class="hp-mono hp-dim">
+                      {t('rankings.skillSub', { count: sk.count, sessions: sk.sessions })}
+                    </span>
                   </div>
                   <div class="hp-bar-bg">
                     <span style={{ width: `${(sk.count / maxC) * 100}%`, background: 'var(--prism-system)' }} />
@@ -562,12 +595,12 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                 </button>
               );
             })}
-            {(data?.topSkills || []).length === 0 && <p class="hp-empty">No skills loaded in range.</p>}
+            {(data?.topSkills || []).length === 0 && <p class="hp-empty">{t('rankings.noSkills')}</p>}
           </div>
         </section>
 
         <section class="hp-card">
-          <h2>Top Shell Programs ({data?.topCommands.length ?? 0})</h2>
+          <h2>{t('rankings.topCommands', { count: data?.topCommands.length ?? 0 })}</h2>
           <div class="hp-rank-list">
             {(data?.topCommands || []).slice(0, 8).map((cmd) => {
               const maxC = data?.topCommands[0]?.count || 1;
@@ -589,7 +622,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                 </button>
               );
             })}
-            {(data?.topCommands || []).length === 0 && <p class="hp-empty">No shell commands in range.</p>}
+            {(data?.topCommands || []).length === 0 && <p class="hp-empty">{t('rankings.noCommands')}</p>}
           </div>
         </section>
       </div>
@@ -597,25 +630,25 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       {/* Session Card Wall */}
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>Conversations ({data?.totalMatchingSessions ?? 0})</h2>
+          <h2>{t('sessions.title', { count: data?.totalMatchingSessions ?? 0 })}</h2>
           <div class="hp-toolbar-inline">
             <input
               type="search"
               class="hp-input"
-              placeholder="Search title, workspace, content (FTS5)..."
+              placeholder={t('sessions.searchPlaceholder')}
               value={queryInput}
               onInput={(e) => setQueryInput((e.target as HTMLInputElement).value)}
             />
             <select
               class="hp-select"
-              aria-label="Filter by workspace"
+              aria-label={t('sessions.filterWorkspaceAria')}
               value={filterWorkspace || ''}
               onChange={(e) => {
                 const v = (e.target as HTMLSelectElement).value;
                 setFilterWorkspace(v || null);
               }}
             >
-              <option value="">All Workspaces</option>
+              <option value="">{t('sessions.allWorkspaces')}</option>
               {(data?.workspaces || []).map((ws) => (
                 <option key={ws.name} value={ws.name}>
                   {ws.name} ({ws.count})
@@ -624,19 +657,19 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
             </select>
             <select
               class="hp-select"
-              aria-label="Sort sessions"
+              aria-label={t('sessions.sortAria')}
               value={sort}
               onChange={(e) => setSort((e.target as HTMLSelectElement).value as SortKey)}
             >
-              <option value="recent">Sort: Recent</option>
-              <option value="tokens">Sort: Total Tokens</option>
-              <option value="peak">Sort: Peak Context</option>
+              <option value="recent">{t('sessions.sort.recent')}</option>
+              <option value="tokens">{t('sessions.sort.tokens')}</option>
+              <option value="peak">{t('sessions.sort.peak')}</option>
             </select>
           </div>
         </div>
 
         {(data?.sessions || []).length === 0 ? (
-          <p class="hp-empty">No conversations match current filters.</p>
+          <p class="hp-empty">{t('sessions.empty')}</p>
         ) : (
           <div class="hp-card-wall">
             {(data?.sessions || []).map((s) => {
@@ -660,14 +693,26 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                     <span>{s.workspaceName}</span>
                     <span>·</span>
                     <span style={{ color: s.modelColor }}>{s.modelDisplayName}</span>
-                    {s.subagentCount > 0 && <span class="hp-pill">+{s.subagentCount} agents</span>}
+                    {s.subagentCount > 0 && (
+                      <span class="hp-pill">{t('sessions.subagents', { count: s.subagentCount })}</span>
+                    )}
                   </div>
                   <div class="hp-conv-stats hp-mono">
-                    <span>{fmtTokens(s.totalTokens)} tok</span>
-                    <span class="hp-val-ok">{s.cacheHitRate !== null ? `${s.cacheHitRate}% cache` : 'cache n/a'}</span>
-                    <span>{s.turns}t / {s.toolCalls} tools</span>
+                    <span>{t('sessions.tokens', { tokens: fmtTokens(s.totalTokens) })}</span>
+                    <span class="hp-val-ok">
+                      {s.cacheHitRate !== null
+                        ? t('sessions.cachePct', { pct: s.cacheHitRate })
+                        : t('sessions.cacheNa')}
+                    </span>
+                    <span>{t('sessions.turnsTools', { turns: s.turns, tools: s.toolCalls })}</span>
                   </div>
-                  <div class="hp-bar-bg" title={`Peak context: ${fmtTokens(s.peakContext)} (${peakPct}%)`}>
+                  <div
+                    class="hp-bar-bg"
+                    title={t('sessions.peakTooltip', {
+                      tokens: fmtTokens(s.peakContext),
+                      pct: peakPct,
+                    })}
+                  >
                     <span
                       style={{
                         width: `${Math.max(2, peakPct)}%`,

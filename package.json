@@ -1,6 +1,6 @@
 {
   "name": "hakiprism",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Native, zero-CDP context prism and diagnostics plugin for Antigravity.",

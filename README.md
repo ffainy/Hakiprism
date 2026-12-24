@@ -1,63 +1,92 @@
-# Hakiprism
+<div align="center">
+  <img src="./assets/logo.svg" alt="Hakiprism Logo" width="112" height="112" />
+  <h1>Hakiprism</h1>
+  <p><em>把每一次 Antigravity 对话折射成清晰可读的上下文棱镜——token 去向、提示词预算、文件与命令足迹、多代理舰队，一眼看个明白。</em></p>
+  <p><strong>简体中文</strong> · <a href="./README.en.md">English</a></p>
+</div>
 
-Native, zero-CDP context prism and diagnostics plugin for **Antigravity (App 2.0)** — the third member of the **Haki\*** family alongside **Hakiaura** (UI/themes/mascot) and **Hakimem** (cross-session memory).
+调模型、改提示词、盯上下文的时候，最让人心里没底的就是「这一轮到底吃掉了多少 token、又被谁吃掉的」。**Hakiprism**（`Haki` + `prism`）是 **Haki\*** 家族的第三位成员，与 **Hakiaura**（界面/主题/小宠）和 **Hakimem**（跨会话记忆）并列，专为 Antigravity（App 2.0）打造原生、零 CDP 的上下文棱镜与诊断视图：它不碰 DevTools / CDP，也不依赖宿主 DOM 内部结构，直接读取 Antigravity 本地会话数据与 Language Server 状态，把跨会话的全局用量、当前对话的上下文棱镜、提示词预算体检、文件/命令活动和多代理舰队折射成清晰可读的工程洞察；想随手看一眼时，在任意对话里敲一句 `/prism`，就能把当前会话的上下文快照内联渲染在聊天里。
 
-Hakiprism refracts Antigravity conversations into clear engineering insights without touching DevTools/CDP or host DOM internals:
+---
 
-- **Global Full-Page Overview (`MCP App · global`)**: Range switching (`Today` / `7D` / `30D` / `All`), 6-metric KPI bar, stacked daily token usage chart, clickable 16-week activity heatmap, Hakiaura element-colored model distribution, 3D cross-filtering (Tools/MCP, Skills, Shell Programs), and FTS5 searchable session wall with in-place drill-down.
-- **Active Session Cockpit (`Sidecar · AUX_PANE`)**: Automatically locks onto the active `conversationId` (with `assets/toolbar-icon.svg` ready for Hakiaura top-bar pinning), visibility-aware 2.5s ETag live refresh while running, Context/Token/Timing stats, six-band current context prism bar, and interactive Step/Turn Total/Delta SVG timeline with metric overlays and milestones.
-- **Context DNA Browser & AGY Prompt Budget Audit**: Reading-order DNA spectrum strip, paginated category browser with lazy full-step expansion, and read-only protobuf decoding of the latest `gen_metadata` to rank global rules, plugin `AGENTS.md` files, system prompt sections, skills, and tool schemas.
-- **File Activity, Commands & Multi-Agent Fleet**: Aggregated Read/Write/Edit/Search counts with estimated `+added/-removed` lines (native MCP `toggle-aux-pane` `fileView` + safe inline preview fallback blocking sensitive files), shell command history & program distribution, Subagent family tree, and Swarm board view.
-- **Inline Chat Snapshot (`/prism`)**: Run `/prism` inside any chat to render an inline context prism view via `prism_snapshot`.
+## 它能给你带来什么
 
-## Architecture & Footprint
+- **全局全页总览（`MCP App · global`）**：`Today` / `7D` / `30D` / `All` 时间范围切换，Desktop / CLI 来源筛选（只读纳入 Antigravity CLI 会话）；6 项 KPI（总 Token、缓存命中率、会话与轮次、工具执行、活跃时长、API 参考估值）、按日堆叠 token 用量图、可点击筛选的 16 周活动热力图、Token 构成环图与前五模型分布、Top 工具/MCP、Top 技能、Top Shell 程序，以及 FTS5 全文检索会话墙与原地钻取；当 Language Server 提供配额数据时，还会显示账户配额与 5h / 周窗口消耗速率 ETA。
 
-- **Zero runtime npm dependencies on the backend**: Pure Node.js (`node:sqlite`, `node:http`, minimal protobuf wire decoder, zero-dependency stdio MCP server).
-- **Single frontend, split-transport dual build (`esbuild`)**: TypeScript + Preact + modern CSS (`oklch()`, native Nesting, `@container`), outputting:
-  - Sidecar static UI (`sidecars/prism/public/`): ~94 KB
-  - Self-contained MCP App HTML (`dist/mcp-app.html`): ~604 KB
-- **Live dual-theme sync**: Responds to both native Antigravity theme events and Hakiaura's `hakiaura-theme-vars` live theme bridge across dark/light themes and modern CSS color spaces.
-- **Strict lazy loading**: Incremental WAL summary cache in `${PLUGIN_DATA}/hakiprism-index.db`, bounded 3-session LRU detail cache (5 min idle eviction), zero background polling when hidden or idle.
+- **当前会话驾驶舱（`Sidecar · AUX_PANE`）**：自动锁定当前活跃的 `conversationId`（`assets/toolbar-icon.svg` 已按 Hakiaura 顶栏钉选规格备好），运行时以 2.5s 可见性感知 + ETag 增量刷新；上下文 / Token / 时延三组统计、六段式当前上下文棱镜条（系统提示、工具 Schema、用户输入、注入/技能、思考/回复、工具结果），以及可叠加缓存命中率、TTFT、TPS、模型耗时的 Step/Turn 总量与增量 SVG 时间线，自动标注压缩检查点、子代理/蜂群与工具退出码等里程碑。
 
-## Repository Layout
+- **Context DNA 浏览器与 AGY 提示词预算审计**：按阅读顺序排布的 DNA 频谱条、分页分类浏览器与按需完整步骤展开；对最新 `gen_metadata` 做只读 protobuf 解码，结合宿主 `GetTokenBase` 精确数据与宿主 tokenGroups，拆解系统提示、工具 Schema、全局与插件规则（`AGENTS.md`）、系统提示章节、注入技能与 MCP 服务器的固定提示词开销，看清预算到底被谁吃掉。
 
-- `src/core/`: Pure Node.js data engine (`paths`, `pricing`, `summaries`, `transcript`, `ls-client`, `proto-wire`, `activity`, `index-db`, `service`)
-- `src/ui/`: Shared Preact + TypeScript UI, split transports (`transport-sidecar.ts`, `transport-mcp.ts`), theme bridge (`theme-sync.ts`), i18n (`i18n/`), and view components
-- `scripts/`: `build.mjs` (dual `esbuild` pipeline) and `mcp-server.mjs` (stdio MCP server)
-- `sidecars/prism/`: `sidecar.json` and `main.mjs` (`sidecar_sdk` HTTP API + ETag + `/healthz` watchdog)
-- `skills/prism/SKILL.md`: `/prism` inline snapshot skill
-- `tests/`: `node:test` unit, integration, and 360-step stress tests
+- **文件活动、命令历史与多代理舰队**：聚合 Read / Write / Edit / Search 次数与估算 `+added/-removed` 行数，内置文件预览并屏蔽凭据等敏感文件；Shell 命令执行日志与程序分布（成功 / 失败 / 后台、退出码、输出预览）；子代理家族树（含任务合计 Token 与参考估值）、Swarm 面板视图与跨会话钻取。
 
-## Internationalization (i18n)
+- **内联聊天快照（`/prism`）**：在任意对话里敲 `/prism`，通过 `prism_snapshot` 把当前会话的上下文棱镜快照卡片直接渲染在消息上方，即时查看上下文压力、Token 拆分、缓存命中率与提示词开销。
 
-The UI ships with **English** and **简体中文** (`zh-CN`) locales. The active locale is resolved in this order:
+- **双语界面与双主题实时同步**：内置 **English** 与 **简体中文**（`zh-CN`）两套文案，语言标签可随时切换并同步 `<html lang>`；同时响应 Antigravity 原生主题事件与 Hakiaura 的 `hakiaura-theme-vars` 实时主题桥，在深浅主题与现代 CSS 色彩空间之间保持同步。
 
-1. `?lang=zh` / `?lang=en` query parameter
-2. `hakiprism.locale` value in `localStorage`
-3. Browser `navigator.language` (falls back to `en`)
+---
 
-Use the language pill in the header to switch at runtime; the choice is persisted and `<html lang>` is updated automatically. UI copy lives in `src/ui/i18n/en.ts` and `src/ui/i18n/zh-CN.ts` via `t('key', { vars })` from `src/ui/i18n/index.ts` (`zh-CN.ts` is type-checked against every key in `en.ts`). Fixed strings returned by the core engine are mapped to localized copy at render time in `src/ui/i18n/core-text.ts`.
+## 安装与技术速览
 
-## Development & Verification
+- **环境要求**：Node.js `>= 22.5`（纯 ESM + 内置 `node:sqlite`，后端零运行时 npm 依赖、零原生编译；前端仅构建期使用 Preact + TypeScript + esbuild）。
+
+- **校验、构建与测试**：
 
 ```bash
 pnpm install
 pnpm typecheck
 pnpm build
 pnpm test
-pnpm validate
+pnpm validate    # 等价于 agy plugin validate --strict .
 ```
 
-## Local Mounting
+- **本地开发挂载**：`dist/` 与 `sidecars/prism/public/` 是构建产物（已 gitignore），克隆后先执行 `pnpm build`。随后在 `~/.gemini/config/plugins.json` 中直挂源码父目录（Windows 下 Antigravity Language Server 会跳过 NTFS Junction，勿用 `mklink /J`）：
 
-Mount the source directory directly via `~/.gemini/config/plugins.json` (add `"Hakiprism"` under `entries[].include_only` pointing to the parent directory such as `G:/_dev`), then run `pnpm build`.
+```json
+{
+  "entries": [
+    {
+      "path": "G:/_dev",
+      "include_only": ["Hakiprism"]
+    }
+  ]
+}
+```
 
-- After editing `src/ui/`: run `pnpm build` and reopen the panel/view (no app restart required).
-- After editing `scripts/mcp-server.mjs`: reload `Hakiprism_prism` via MCP settings or `RefreshMcpServers`.
-- After editing `sidecars/prism/main.mjs`: toggle the plugin off/on or restart Antigravity to restart the sidecar process.
+也可以直接 `agy plugin install .` 安装到本地 Antigravity 全局插件目录。
 
-## Data Accuracy Boundaries
+- **改完代码之后**：
+  - 编辑 `src/ui/`：执行 `pnpm build` 后重新打开面板/视图即可，无需重启应用。
+  - 编辑 `scripts/mcp-server.mjs`：在 MCP 设置中重载 `Hakiprism_prism`，或执行 `RefreshMcpServers`。
+  - 编辑 `sidecars/prism/main.mjs`：把插件关掉再打开，或重启 Antigravity 以重启 sidecar 进程。
 
-- **Exact host ground truth**: Input / cache-read / output tokens, thinking vs. response output split (via local LS RPC), TTFT, streaming TPS, tool wall-clock durations, exit codes, checkpoints, and subagent parent-child links.
-- **Approximate (`≈`)**: Sub-block token attribution inside system prompts and messages (aligned to provider totals) and reference equivalent API cost estimates.
-- **Host retention boundary**: Antigravity retains full system prompt and tool schema blobs only on the latest `gen_metadata` row of `conversations/<id>.db`; historical turns remain inspectable via `transcript*.jsonl` and LS metadata.
+- **内部结构**（前后端共享一套 Preact 视图，经 esbuild 拆成 Sidecar 与 MCP App 两种传输产物）：
+  - `src/core/`：纯 Node.js 数据引擎 —— `paths`、`pricing`、`summaries`、`transcript`、`ls-client`、`proto-wire`、`activity`、`index-db`、`quota`、`rate-quality`、`cli-usage`、`service`
+  - `src/ui/`：共享的 Preact + TypeScript 界面 —— 双传输层（`transport-sidecar.ts`、`transport-mcp.ts`）、主题桥（`theme-sync.ts`）、i18n（`i18n/`，`zh-CN.ts` 会按 `en.ts` 全量键做类型检查）与各视图组件
+  - `scripts/`：`build.mjs`（双 esbuild 流水线，同时产出 Sidecar 静态 UI 与单文件 MCP App HTML）与 `mcp-server.mjs`（零依赖 stdio MCP 服务）
+  - `sidecars/prism/`：`sidecar.json` 与 `main.mjs`（`sidecar_sdk` HTTP API、ETag、`/healthz` 看门狗）
+  - `skills/prism/SKILL.md`：`/prism` 内联快照技能
+  - `tests/`：`node:test` 单元、集成与 360 步压力测试
+  - `assets/`：插件图标 `logo.svg` 与 Hakiaura 顶栏图标 `toolbar-icon.svg`
+
+- **MCP 工具与技能**：`prism_open`（打开全局总览，可用 `conversationId` 直达指定会话）、`prism_snapshot`（在当前对话内联渲染上下文快照卡片）、`prism_query`（仅 App 内部使用的查询分发器）；技能 `/prism`。
+
+- **构建体积与懒加载**：Sidecar 静态 UI 约 141 KB，单文件 MCP App HTML 约 651 KB；本地 WAL 增量索引位于 `${PLUGIN_DATA}/hakiprism-index.db`（默认 `~/.gemini/config/plugin-data/hakiprism/hakiprism-index.db`），3 会话有界 LRU 明细缓存（空闲 5 分钟淘汰），隐藏或空闲时零后台轮询；transcript 扫描按字节偏移增量续扫，遇到回退或截断自动重扫。
+
+- **界面语言（i18n）**：UI 文案位于 `src/ui/i18n/en.ts` 与 `src/ui/i18n/zh-CN.ts`，通过 `t('key', { vars })` 读取；核心引擎返回的固定文本在渲染时经 `src/ui/i18n/core-text.ts` 映射为本地化文案。初始语言按以下顺序决定：
+
+  1. `?lang=zh` / `?lang=en` 查询参数（自动归一化 `zh-*` / `en-*`）
+  2. `localStorage` 中的 `hakiprism.locale`
+  3. 浏览器 `navigator.language`（无法识别时回退 `en`）
+
+- **常用环境变量**：`HAKIPRISM_DATA_DIR`（覆盖插件数据目录，默认回退到 `PLUGIN_DATA`）、`HAKIPRISM_AGY_ROOT`（默认 `~/.gemini/antigravity`）、`HAKIPRISM_AGY_CLI_ROOT`（默认 `~/.gemini/antigravity-cli`）、`ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`（Language Server RPC，默认 `127.0.0.1:5387`）、`HAKIPRISM_APP_HTML`（覆盖 MCP App HTML 路径）。
+
+- **数据准确边界**：
+  - **精确的宿主事实**：输入 / 缓存读取 / 缓存写入 / 输出 Token、思考与回复的输出拆分（经本地 LS RPC）、TTFT、仅按回复统计的流式 TPS（异常样本自动隔离）、并行工具墙钟时间并集、退出码、压缩检查点与子代理父子链接。
+  - **近似值（`≈`）**：系统提示与消息内部子块的 Token 归因（会与提供方总数对齐），以及等价的 API 参考费用估算。
+  - **宿主保留边界**：Antigravity 只在 `conversations/<id>.db` 最新的一行 `gen_metadata` 上保留完整的系统提示与工具 Schema；历史轮次仍可通过 `transcript*.jsonl` 与 LS 元数据查看。
+
+---
+
+## Credits & 致谢
+
+- **Haki\* 家族**：[Hakiaura](https://github.com/ffainy/Hakiaura)（Antigravity 界面 / 主题 / 小宠套件）与 [Hakimem](https://github.com/ffainy/Hakimem)（跨会话全局记忆插件）是 Hakiprism 的两位同门。界面实时深浅主题同步接入了 Hakiaura 的 `hakiaura-theme-vars` 主题桥，`assets/toolbar-icon.svg` 也按 Hakiaura 顶栏钉选规格准备；提示词预算审计还能识别 Hakimem 的 `SessionStart` / `PreInvocation` 注入与反思块。

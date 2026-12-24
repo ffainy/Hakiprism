@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
 import { BAND_META, fmtMs, fmtTokens, fmtUsd } from '../format';
+import { useI18n, type TranslationKey } from '../i18n';
 import type { SessionDetailData } from '../types';
 
 interface SessionStatsProps {
@@ -7,19 +8,20 @@ interface SessionStatsProps {
   onJumpTab: (tab: 'browser' | 'audit' | 'files' | 'commands' | 'fleet') => void;
 }
 
-const HOST_GROUP_STYLE: Record<string, { label: string; color: string }> = {
-  systemPrompt: { label: 'System Prompt', color: 'var(--prism-system)' },
-  tools: { label: 'Tools', color: 'var(--prism-tools)' },
-  mcpTools: { label: 'MCP Tools', color: 'oklch(0.75 0.14 195)' },
-  rules: { label: 'Rules', color: 'var(--prism-injected)' },
-  skills: { label: 'Skills', color: 'oklch(0.78 0.13 130)' },
-  plugins: { label: 'Plugins', color: 'oklch(0.76 0.12 245)' },
-  subagents: { label: 'Subagents', color: 'oklch(0.74 0.14 315)' },
-  chatMessages: { label: 'Chat Messages', color: 'var(--prism-user)' },
-  other: { label: 'Other', color: 'var(--prism-tool-io)' },
+const HOST_GROUP_STYLE: Record<string, { labelKey: TranslationKey; color: string }> = {
+  systemPrompt: { labelKey: 'hostGroup.systemPrompt', color: 'var(--prism-system)' },
+  tools: { labelKey: 'hostGroup.tools', color: 'var(--prism-tools)' },
+  mcpTools: { labelKey: 'hostGroup.mcpTools', color: 'oklch(0.75 0.14 195)' },
+  rules: { labelKey: 'hostGroup.rules', color: 'var(--prism-injected)' },
+  skills: { labelKey: 'hostGroup.skills', color: 'oklch(0.78 0.13 130)' },
+  plugins: { labelKey: 'hostGroup.plugins', color: 'oklch(0.76 0.12 245)' },
+  subagents: { labelKey: 'hostGroup.subagents', color: 'oklch(0.74 0.14 315)' },
+  chatMessages: { labelKey: 'hostGroup.chatMessages', color: 'var(--prism-user)' },
+  other: { labelKey: 'hostGroup.other', color: 'var(--prism-tool-io)' },
 };
 
 export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
+  const { t } = useI18n();
   const [fillMode, setFillMode] = useState<'window' | 'relative'>('window');
   const ctx = data.contextStats;
   const tok = data.tokenStats;
@@ -52,8 +54,10 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         {/* 1. Context Stats */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Context Stats</h2>
-            <span class={`hp-pill tone-${pressureTone}`}>{win.pressurePct}% window</span>
+            <h2>{t('stats.context.title')}</h2>
+            <span class={`hp-pill tone-${pressureTone}`}>
+              {t('stats.context.windowPct', { pct: win.pressurePct })}
+            </span>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtTokens(ctx.currentContextTokens)}</span>
@@ -61,37 +65,43 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           </div>
           <dl class="hp-kv-list">
             <div class="hp-kv">
-              <dt>Turns / Model Calls</dt>
-              <dd>{ctx.turns} turns · {ctx.plannerCalls} calls</dd>
+              <dt>{t('stats.context.turnsCalls')}</dt>
+              <dd>{t('stats.context.turnsCallsValue', { turns: ctx.turns, calls: ctx.plannerCalls })}</dd>
             </div>
             <div class="hp-kv">
-              <dt>Peak Context</dt>
+              <dt>{t('stats.context.peakContext')}</dt>
               <dd>{fmtTokens(ctx.peakContextTokens)} tok</dd>
             </div>
             <div class="hp-kv">
-              <dt>Model</dt>
+              <dt>{t('stats.context.model')}</dt>
               <dd class="hp-model-dd">
                 <span class="hp-swatch-dot" style={{ background: ctx.modelColor }} />
                 {ctx.currentModel}
-                {ctx.modelSwitches.length > 0 && ` (+${ctx.modelSwitches.length} sw)`}
+                {ctx.modelSwitches.length > 0 &&
+                  t('stats.context.modelSwitches', { count: ctx.modelSwitches.length })}
               </dd>
             </div>
           </dl>
           <div class="hp-quick-pills">
             <button type="button" class="hp-mini-pill" onClick={() => onJumpTab('files')}>
-              Files {ctx.fileReads}R / {ctx.fileWrites}W
+              {t('stats.quick.files', { reads: ctx.fileReads, writes: ctx.fileWrites })}
             </button>
             <button type="button" class="hp-mini-pill" onClick={() => onJumpTab('commands')}>
-              Cmds {ctx.commandCount}
+              {t('stats.quick.cmds', { count: ctx.commandCount })}
             </button>
             {ctx.hasFamily && (
               <button type="button" class="hp-mini-pill accent" onClick={() => onJumpTab('fleet')}>
-                Fleet +{ctx.subagentCount}
+                {t('stats.quick.fleet', { count: ctx.subagentCount })}
               </button>
             )}
             {data.promptAuditSummary?.available && (
               <button type="button" class="hp-mini-pill" onClick={() => onJumpTab('audit')}>
-                Prompt ≈{fmtTokens((data.promptAuditSummary.systemPromptTokens || 0) + (data.promptAuditSummary.toolSchemaTokens || 0))}
+                {t('stats.quick.prompt', {
+                  tokens: fmtTokens(
+                    (data.promptAuditSummary.systemPromptTokens || 0) +
+                      (data.promptAuditSummary.toolSchemaTokens || 0),
+                  ),
+                })}
               </button>
             )}
           </div>
@@ -100,45 +110,65 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         {/* 2. Token Stats */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Token Stats</h2>
+            <h2>{t('stats.token.title')}</h2>
             <span class="hp-pill tone-ok">
-              {tok.cacheHitRate !== null ? `${tok.cacheHitRate}% cache` : 'cache n/a'}
+              {tok.cacheHitRate !== null
+                ? t('sessions.cachePct', { pct: tok.cacheHitRate })
+                : t('sessions.cacheNa')}
             </span>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtTokens(tok.totalTokens)}</span>
-            <span class="hp-stat-sub">≈ {fmtUsd(tok.costUsd)} ref</span>
+            <span class="hp-stat-sub">{t('stats.token.ref', { usd: fmtUsd(tok.costUsd) })}</span>
           </div>
           <dl class="hp-kv-list">
             <div class="hp-kv">
-              <dt>Uncached Input</dt>
+              <dt>{t('stats.token.uncachedInput')}</dt>
               <dd>{fmtTokens(tok.inputTokens)}</dd>
             </div>
             {(tok.cacheWriteTokens || 0) > 0 && (
               <div class="hp-kv">
-                <dt>Cache Write</dt>
+                <dt>{t('stats.token.cacheWrite')}</dt>
                 <dd>{fmtTokens(tok.cacheWriteTokens || 0)}</dd>
               </div>
             )}
             <div class="hp-kv">
-              <dt>Cache Read Saved</dt>
+              <dt>{t('stats.token.cacheReadSaved')}</dt>
               <dd class="hp-val-ok">{fmtTokens(tok.cacheSavedTokens)}</dd>
             </div>
             <div class="hp-kv">
-              <dt>Output ({data.exactOutputSplit ? 'exact' : '≈'})</dt>
-              <dd>{fmtTokens(tok.outputTokens)} ({thinkRatio}% think / {respRatio}% reply)</dd>
+              <dt>
+                {t('stats.token.output', {
+                  basis: data.exactOutputSplit ? t('stats.token.exact') : '≈',
+                })}
+              </dt>
+              <dd>
+                {t('stats.token.outputSplit', {
+                  tokens: fmtTokens(tok.outputTokens),
+                  think: thinkRatio,
+                  reply: respRatio,
+                })}
+              </dd>
             </div>
             {data.delegatedTotals && data.delegatedTotals.subagents.count > 0 && (
               <div class="hp-kv">
-                <dt>Task + {data.delegatedTotals.subagents.count} Subagents</dt>
+                <dt>{t('stats.token.taskSubagents', { count: data.delegatedTotals.subagents.count })}</dt>
                 <dd>
-                  {fmtTokens(data.delegatedTotals.combined.totalTokens)} tok (≈
-                  {fmtUsd(data.delegatedTotals.combined.costUsd)})
+                  {t('stats.token.subagentsValue', {
+                    tokens: fmtTokens(data.delegatedTotals.combined.totalTokens),
+                    usd: fmtUsd(data.delegatedTotals.combined.costUsd),
+                  })}
                 </dd>
               </div>
             )}
           </dl>
-          <div class="hp-split-bar" title={`Thinking: ${fmtTokens(tok.thinkingOutputTokens)} | Response: ${fmtTokens(tok.responseOutputTokens)}`}>
+          <div
+            class="hp-split-bar"
+            title={t('stats.token.splitTitle', {
+              thinking: fmtTokens(tok.thinkingOutputTokens),
+              response: fmtTokens(tok.responseOutputTokens),
+            })}
+          >
             <span style={{ width: `${thinkRatio}%`, background: 'var(--prism-thinking)' }} />
             <span style={{ width: `${respRatio}%`, background: 'var(--prism-user)' }} />
           </div>
@@ -147,40 +177,60 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         {/* 3. Timing Stats */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Timing Stats</h2>
-            <span class="hp-pill">{data.lsEnriched ? 'LS Exact' : 'Transcript'}</span>
+            <h2>{t('stats.timing.title')}</h2>
+            <span class="hp-pill">{data.lsEnriched ? t('stats.timing.lsExact') : t('stats.timing.transcript')}</span>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtMs(time.activeMs)}</span>
-            <span class="hp-stat-sub">active time</span>
+            <span class="hp-stat-sub">{t('stats.timing.activeTime')}</span>
           </div>
           <dl class="hp-kv-list">
             <div class="hp-kv">
-              <dt>Median TTFT</dt>
+              <dt>{t('stats.timing.medianTtft')}</dt>
               <dd>{fmtMs(time.medianTtftMs)}</dd>
             </div>
             <div class="hp-kv">
-              <dt>Output Speed ({time.rateBasis === 'response' ? 'resp' : 'all'})</dt>
+              <dt>
+                {t('stats.timing.outputSpeed', {
+                  basis:
+                    time.rateBasis === 'response'
+                      ? t('stats.timing.basisResponse')
+                      : t('stats.timing.basisAll'),
+                })}
+              </dt>
               <dd
                 title={
                   (time.excludedRateCount || 0) > 0
-                    ? `Quarantined ${time.excludedRateCount} unreliable timing sample(s)`
+                    ? t('stats.timing.quarantinedTooltip', { count: time.excludedRateCount || 0 })
                     : undefined
                 }
               >
-                {time.latestRateStatus === 'unreliable'
-                  ? `Timing uncertain${(time.avgTps || time.medianTps) > 0 ? ` · avg ${time.avgTps || time.medianTps} tok/s` : ''}`
-                  : (time.avgTps || time.medianTps) > 0
-                    ? `${time.avgTps || time.medianTps} tok/s${(time.excludedRateCount || 0) > 0 ? ` (${time.excludedRateCount} excl)` : ''}`
-                    : '—'}
+                {(time.avgTps || time.medianTps) > 0 && time.latestRateStatus === 'unreliable'
+                  ? t('stats.timing.uncertainAvg', { tps: time.avgTps || time.medianTps })
+                  : time.latestRateStatus === 'unreliable'
+                    ? t('stats.timing.uncertain')
+                    : (time.avgTps || time.medianTps) > 0
+                      ? `${t('stats.timing.rate', { tps: time.avgTps || time.medianTps })}${
+                          (time.excludedRateCount || 0) > 0
+                            ? t('stats.timing.excluded', { count: time.excludedRateCount || 0 })
+                            : ''
+                        }`
+                      : '—'}
               </dd>
             </div>
             <div class="hp-kv">
-              <dt>Model / Tool / Gap</dt>
+              <dt>{t('stats.timing.modelToolGap')}</dt>
               <dd>{fmtMs(time.ttftTotalMs + time.streamingTotalMs)} / {fmtMs(time.toolTotalMs)} / {fmtMs(time.gapMs)}</dd>
             </div>
           </dl>
-          <div class="hp-split-bar" title={`TTFT ${fmtMs(time.ttftTotalMs)} · Stream ${fmtMs(time.streamingTotalMs)} · Tools ${fmtMs(time.toolTotalMs)}`}>
+          <div
+            class="hp-split-bar"
+            title={t('stats.timing.splitTitle', {
+              ttft: fmtMs(time.ttftTotalMs),
+              stream: fmtMs(time.streamingTotalMs),
+              tools: fmtMs(time.toolTotalMs),
+            })}
+          >
             <span style={{ width: `${pctTtft}%`, background: 'var(--prism-system)' }} />
             <span style={{ width: `${pctStream}%`, background: 'var(--prism-user)' }} />
             <span style={{ width: `${pctTool}%`, background: 'var(--prism-tool-io)' }} />
@@ -193,11 +243,11 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
       <section class="hp-card hp-prism-card">
         <div class="hp-card-head">
           <h2>
-            Current Context Prism{' '}
+            {t('stats.prism.title')}{' '}
             <span class="hp-approx-tag">
               {win.source === 'host'
-                ? `Host Exact · ${fmtTokens(win.totalTokens)} tok`
-                : `≈ aligned to ${fmtTokens(win.totalTokens)} tok`}
+                ? t('stats.prism.hostExact', { tokens: fmtTokens(win.totalTokens) })
+                : t('stats.prism.estimate', { tokens: fmtTokens(win.totalTokens) })}
             </span>
           </h2>
           <div class="hp-seg-group">
@@ -206,14 +256,14 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               class={`hp-seg-btn ${fillMode === 'window' ? 'active' : ''}`}
               onClick={() => setFillMode('window')}
             >
-              % of {fmtTokens(win.maxContextTokens)}
+              {t('stats.prism.ofWindow', { tokens: fmtTokens(win.maxContextTokens) })}
             </button>
             <button
               type="button"
               class={`hp-seg-btn ${fillMode === 'relative' ? 'active' : ''}`}
               onClick={() => setFillMode('relative')}
             >
-              100% Mix
+              {t('stats.prism.mix100')}
             </button>
           </div>
         </div>
@@ -222,12 +272,18 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           const segments =
             win.source === 'host' && win.hostGroups && win.hostGroups.length > 0
               ? win.hostGroups.map((g) => {
-                  const meta = HOST_GROUP_STYLE[g.id] || { label: g.name, color: 'var(--prism-tool-io)' };
-                  return { key: g.id, label: meta.label, color: meta.color, val: g.tokens, exact: true };
+                  const meta = HOST_GROUP_STYLE[g.id];
+                  return {
+                    key: g.id,
+                    label: meta ? t(meta.labelKey) : g.name,
+                    color: meta?.color || 'var(--prism-tool-io)',
+                    val: g.tokens,
+                    exact: true,
+                  };
                 })
               : BAND_META.map((band) => ({
                   key: band.key,
-                  label: band.label,
+                  label: t(band.labelKey),
                   color: band.color,
                   val: win.bands[band.key] || 0,
                   exact: false,
@@ -244,15 +300,23 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
                       <span
                         key={seg.key}
                         style={{ width: `${Math.max(0.4, pct)}%`, background: seg.color }}
-                        title={`${seg.label}: ${seg.exact ? '' : '≈'}${fmtTokens(seg.val)} tok (${win.totalTokens > 0 ? Math.round((seg.val / win.totalTokens) * 1000) / 10 : 0}%)`}
+                        title={t('stats.prism.tooltip', {
+                          label: seg.label,
+                          approx: seg.exact ? '' : '≈',
+                          tokens: fmtTokens(seg.val),
+                          pct:
+                            win.totalTokens > 0
+                              ? Math.round((seg.val / win.totalTokens) * 1000) / 10
+                              : 0,
+                        })}
                       />
                     );
                   })}
                 </div>
                 {fillMode === 'window' && (
                   <>
-                    <span class="hp-warn-mark" style={{ left: '70%' }} title="70% context caution" />
-                    <span class="hp-warn-mark danger" style={{ left: '85%' }} title="85% compaction zone" />
+                    <span class="hp-warn-mark" style={{ left: '70%' }} title={t('stats.prism.caution')} />
+                    <span class="hp-warn-mark danger" style={{ left: '85%' }} title={t('stats.prism.compaction')} />
                   </>
                 )}
               </div>

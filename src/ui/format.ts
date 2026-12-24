@@ -1,12 +1,13 @@
+import { localeTag, t, type TranslationKey } from './i18n';
 import type { ContextBands } from './types';
 
-export const BAND_META: Array<{ key: keyof ContextBands; label: string; short: string; color: string }> = [
-  { key: 'system', label: 'System Prompt', short: 'Sys', color: 'var(--prism-system)' },
-  { key: 'tools', label: 'Tool Schemas', short: 'Tools', color: 'var(--prism-tools)' },
-  { key: 'user', label: 'User Input', short: 'User', color: 'var(--prism-user)' },
-  { key: 'injected', label: 'Injected / Skills', short: 'Inject', color: 'var(--prism-injected)' },
-  { key: 'assistant', label: 'Thinking / Reply', short: 'Reply', color: 'var(--prism-thinking)' },
-  { key: 'toolIo', label: 'Tool Results', short: 'Tool IO', color: 'var(--prism-tool-io)' },
+export const BAND_META: Array<{ key: keyof ContextBands; labelKey: TranslationKey; color: string }> = [
+  { key: 'system', labelKey: 'band.system', color: 'var(--prism-system)' },
+  { key: 'tools', labelKey: 'band.tools', color: 'var(--prism-tools)' },
+  { key: 'user', labelKey: 'band.user', color: 'var(--prism-user)' },
+  { key: 'injected', labelKey: 'band.injected', color: 'var(--prism-injected)' },
+  { key: 'assistant', labelKey: 'band.assistant', color: 'var(--prism-thinking)' },
+  { key: 'toolIo', labelKey: 'band.toolIo', color: 'var(--prism-tool-io)' },
 ];
 
 export function fmtTokens(n: number | undefined | null): string {
@@ -47,10 +48,10 @@ export function fmtUsd(usd: number | undefined | null): string {
 export function fmtRelativeTime(ms: number | undefined | null): string {
   if (!ms) return '—';
   const diff = Date.now() - ms;
-  if (diff < 60_000) return 'just now';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+  if (diff < 60_000) return t('time.justNow');
+  if (diff < 3_600_000) return t('time.minutesAgo', { n: Math.floor(diff / 60_000) });
+  if (diff < 86_400_000) return t('time.hoursAgo', { n: Math.floor(diff / 3_600_000) });
   const days = Math.floor(diff / 86_400_000);
-  if (days < 30) return `${days}d ago`;
-  return new Date(ms).toLocaleDateString();
+  if (days < 30) return t('time.daysAgo', { n: days });
+  return new Date(ms).toLocaleDateString(localeTag());
 }

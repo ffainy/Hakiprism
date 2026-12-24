@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'preact/hooks';
 import { BAND_META, fmtMs, fmtSignedTokens, fmtTokens } from '../format';
+import { useI18n } from '../i18n';
+import { localizeCoreText } from '../i18n/core-text';
 import type { TimelinePoint } from '../types';
 
 type Granularity = 'step' | 'turn';
@@ -45,6 +47,7 @@ export function TimelineChart({
   onSelectStep,
   onInspectInBrowser,
 }: TimelineChartProps) {
+  const { t } = useI18n();
   const [granularity, setGranularity] = useState<Granularity>('step');
   const [valueMode, setValueMode] = useState<ValueMode>('total');
   const [overlay, setOverlay] = useState<OverlayMetric>('cache');
@@ -66,8 +69,8 @@ export function TimelineChart({
   if (series.length === 0) {
     return (
       <section class="hp-card">
-        <h2>Context Timeline</h2>
-        <p class="hp-empty">No model calls recorded yet in this conversation.</p>
+        <h2>{t('timeline.title')}</h2>
+        <p class="hp-empty">{t('timeline.empty')}</p>
       </section>
     );
   }
@@ -149,35 +152,41 @@ export function TimelineChart({
   return (
     <section class="hp-card">
       <div class="hp-card-head hp-wrap">
-        <h2>Context Timeline ({visibleSeries.length}{zoomRange ? ` / ${series.length}` : ''} {granularity === 'step' ? 'calls' : 'turns'})</h2>
+        <h2>
+          {t('timeline.titleCount', {
+            visible: visibleSeries.length,
+            totalSuffix: zoomRange ? ` / ${series.length}` : '',
+            unit: t(granularity === 'step' ? 'timeline.unit.calls' : 'timeline.unit.turns'),
+          })}
+        </h2>
         <div class="hp-toolbar-inline">
           <div class="hp-seg-group">
             <button type="button" class={`hp-seg-btn ${granularity === 'step' ? 'active' : ''}`} onClick={() => { setGranularity('step'); setZoomRange(null); }}>
-              Step
+              {t('timeline.step')}
             </button>
             <button type="button" class={`hp-seg-btn ${granularity === 'turn' ? 'active' : ''}`} onClick={() => { setGranularity('turn'); setZoomRange(null); }}>
-              Turn
+              {t('timeline.turn')}
             </button>
           </div>
           <div class="hp-seg-group">
             <button type="button" class={`hp-seg-btn ${valueMode === 'total' ? 'active' : ''}`} onClick={() => setValueMode('total')}>
-              Total
+              {t('timeline.total')}
             </button>
             <button type="button" class={`hp-seg-btn ${valueMode === 'delta' ? 'active' : ''}`} onClick={() => setValueMode('delta')}>
-              Delta
+              {t('timeline.delta')}
             </button>
           </div>
           <select
             class="hp-select"
-            aria-label="Overlay metric"
+            aria-label={t('timeline.overlayAria')}
             value={overlay}
             onChange={(e) => setOverlay((e.target as HTMLSelectElement).value as OverlayMetric)}
           >
-            <option value="cache">Line: Cache %</option>
-            <option value="ttft">Line: TTFT</option>
-            <option value="tps">Line: TPS</option>
-            <option value="duration">Line: Model Time</option>
-            <option value="none">Line: Off</option>
+            <option value="cache">{t('timeline.overlay.cache')}</option>
+            <option value="ttft">{t('timeline.overlay.ttft')}</option>
+            <option value="tps">{t('timeline.overlay.tps')}</option>
+            <option value="duration">{t('timeline.overlay.duration')}</option>
+            <option value="none">{t('timeline.overlay.off')}</option>
           </select>
           {valueMode === 'total' && series.length > 12 && (
             <button
@@ -185,7 +194,7 @@ export function TimelineChart({
               class={`hp-mini-pill ${compactArea ? 'accent' : ''}`}
               onClick={() => setCompactArea((v) => !v)}
             >
-              {compactArea ? 'Bars' : 'Area'}
+              {compactArea ? t('timeline.bars') : t('timeline.area')}
             </button>
           )}
           {series.length > 20 && (
@@ -194,14 +203,14 @@ export function TimelineChart({
               class={`hp-mini-pill ${zoomRange ? 'accent' : ''}`}
               onClick={zoomWindow}
             >
-              {zoomRange ? 'Reset Zoom' : 'Last 25'}
+              {zoomRange ? t('timeline.resetZoom') : t('timeline.last25')}
             </button>
           )}
         </div>
       </div>
 
       <div class="hp-chart-wrap">
-        <svg viewBox={`0 0 ${W} ${H}`} class="hp-svg-chart" role="img" aria-label="Context timeline chart">
+        <svg viewBox={`0 0 ${W} ${H}`} class="hp-svg-chart" role="img" aria-label={t('timeline.chartAria')}>
           {/* Horizontal grid lines */}
           {[0, 0.25, 0.5, 0.75, 1].map((f) => {
             const val = minVal + spanY * f;
@@ -334,7 +343,7 @@ export function TimelineChart({
               <g key={`hit-${p.stepIndex}`}>
                 {hasMilestone && (
                   <circle cx={cx} cy={padT - 8} r={3.5} fill={flagColor}>
-                    <title>{p.milestones.map((m) => m.label).join(' · ')}</title>
+                    <title>{p.milestones.map((m) => localizeCoreText(m.label, t)).join(' · ')}</title>
                   </circle>
                 )}
                 {showTick && (
@@ -364,36 +373,46 @@ export function TimelineChart({
         <div class="hp-step-summary">
           <div class="hp-step-summary-head">
             <span class="hp-mono">
-              Step #{activePoint.stepIndex} · Turn {activePoint.turn} · {activePoint.modelDisplayName}
+              {t('timeline.stepSummary', {
+                step: activePoint.stepIndex,
+                turn: activePoint.turn,
+                model: activePoint.modelDisplayName,
+              })}
             </span>
             <div class="hp-step-summary-meta">
               {activePoint.ttftMs > 0 && <span>TTFT {fmtMs(activePoint.ttftMs)}</span>}
-              {activePoint.tps > 0 && <span>{activePoint.tps} tok/s</span>}
-              <span>Out {fmtTokens(activePoint.outputTokens)}</span>
+              {activePoint.tps > 0 && <span>{t('stats.timing.rate', { tps: activePoint.tps })}</span>}
+              <span>{t('timeline.out', { tokens: fmtTokens(activePoint.outputTokens) })}</span>
               {onInspectInBrowser && (
                 <button
                   type="button"
                   class="hp-mini-pill accent"
                   onClick={() => onInspectInBrowser(activePoint.stepIndex)}
                 >
-                  Inspect up to #{activePoint.stepIndex} →
+                  {t('timeline.inspectUpTo', { step: activePoint.stepIndex })}
                 </button>
               )}
             </div>
           </div>
           <div class="hp-summary-row">
-            <span class="hp-sum-tag user">User</span>
+            <span class="hp-sum-tag user">{t('timeline.summary.user')}</span>
             <span class="hp-sum-text">{activePoint.summary.user}</span>
           </div>
           <div class="hp-summary-row">
-            <span class="hp-sum-tag in">In</span>
+            <span class="hp-sum-tag in">{t('timeline.summary.in')}</span>
             <span class="hp-sum-text hp-mono">
-              {fmtTokens(activePoint.contextTotal)} tok ({activePoint.cacheHitRate}% cached · Δ{fmtSignedTokens(activePoint.deltaContext)})
+              {t('timeline.summary.context', {
+                tokens: fmtTokens(activePoint.contextTotal),
+                pct: activePoint.cacheHitRate ?? 0,
+                delta: fmtSignedTokens(activePoint.deltaContext),
+              })}
             </span>
           </div>
           <div class="hp-summary-row">
-            <span class="hp-sum-tag resp">Response</span>
-            <span class="hp-sum-text">{activePoint.summary.response || '(thinking only)'}</span>
+            <span class="hp-sum-tag resp">{t('timeline.summary.response')}</span>
+            <span class="hp-sum-text">
+              {activePoint.summary.response || t('timeline.thinkingOnly')}
+            </span>
           </div>
         </div>
       )}

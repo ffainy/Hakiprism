@@ -46,7 +46,7 @@ async function build() {
   writeFileSync(join(SIDECAR_PUBLIC_DIR, 'styles.css'), cssCode, 'utf8');
 
   const sidecarHtml = `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -78,7 +78,7 @@ async function build() {
 
   const mcpJs = mcpBuild.outputFiles[0]?.text ?? '';
   const mcpHtml = `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />

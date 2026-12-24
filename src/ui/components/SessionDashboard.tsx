@@ -1,6 +1,8 @@
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { fmtRelativeTime } from '../format';
+import { useI18n } from '../i18n';
+import { localizeCoreText } from '../i18n/core-text';
 import type { PrismTransport } from '../transport-types';
 import type { SessionDetailData } from '../types';
 import { CommandExecutions } from './CommandExecutions';
@@ -36,6 +38,7 @@ export function SessionDashboard({
   onSelectConversation,
   renderTabContent,
 }: SessionDashboardProps) {
+  const { t } = useI18n();
   const [tab, setTab] = useState<SessionTab>('timeline');
   const [detail, setDetail] = useState<SessionDetailData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -126,12 +129,21 @@ export function SessionDashboard({
   };
 
   const tabs: Array<{ id: SessionTab; label: string }> = [
-    { id: 'timeline', label: 'Cockpit & Timeline' },
-    { id: 'browser', label: 'Context Browser' },
-    { id: 'audit', label: 'Prompt Audit' },
-    { id: 'files', label: `Files${detail?.contextStats ? ` (${detail.contextStats.fileReads + detail.contextStats.fileWrites})` : ''}` },
-    { id: 'commands', label: `Commands${detail?.contextStats ? ` (${detail.contextStats.commandCount})` : ''}` },
-    { id: 'fleet', label: `Fleet${detail?.contextStats?.hasFamily ? ` (${detail.contextStats.subagentCount + 1})` : ''}` },
+    { id: 'timeline', label: t('tabs.timeline') },
+    { id: 'browser', label: t('tabs.browser') },
+    { id: 'audit', label: t('tabs.audit') },
+    {
+      id: 'files',
+      label: `${t('tabs.files')}${detail?.contextStats ? ` (${detail.contextStats.fileReads + detail.contextStats.fileWrites})` : ''}`,
+    },
+    {
+      id: 'commands',
+      label: `${t('tabs.commands')}${detail?.contextStats ? ` (${detail.contextStats.commandCount})` : ''}`,
+    },
+    {
+      id: 'fleet',
+      label: `${t('tabs.fleet')}${detail?.contextStats?.hasFamily ? ` (${detail.contextStats.subagentCount + 1})` : ''}`,
+    },
   ];
 
   return (
@@ -140,7 +152,7 @@ export function SessionDashboard({
         <div class="hp-session-title-group">
           {onBackToOverview && (
             <button type="button" class="hp-btn" onClick={onBackToOverview}>
-              ← Overview
+              {t('session.backOverview')}
             </button>
           )}
           <div class="hp-session-meta">
@@ -151,7 +163,7 @@ export function SessionDashboard({
               </h2>
             </div>
             <div class="hp-session-sub">
-              <span>{detail?.workspaceName || 'Workspace'}</span>
+              <span>{detail?.workspaceName || t('session.workspace')}</span>
               <span>·</span>
               <span class="hp-mono">{conversationId.slice(0, 8)}</span>
               {detail?.lastModifiedMs ? (
@@ -170,13 +182,13 @@ export function SessionDashboard({
               type="button"
               class={`hp-mini-pill ${liveSync ? 'accent' : ''}`}
               onClick={() => setLiveSync((v) => !v)}
-              title="Toggle 2.5s visibility-aware live refresh while running"
+              title={t('session.liveTooltip')}
             >
-              {liveSync ? '● Live' : 'Paused'}
+              {liveSync ? t('session.live') : t('session.paused')}
             </button>
           )}
           <button type="button" class="hp-btn" onClick={() => void loadDetail({ silent: false })} disabled={loading}>
-            {loading ? 'Loading...' : 'Refresh'}
+            {loading ? t('session.loading') : t('overview.refresh')}
           </button>
         </div>
       </div>
@@ -196,12 +208,12 @@ export function SessionDashboard({
         ))}
       </nav>
 
-      {error && <div class="hp-alert">Failed to load session: {error}</div>}
+      {error && <div class="hp-alert">{t('session.loadError', { error })}</div>}
 
       {!loading && detail && !detail.found && (
         <section class="hp-card">
-          <h2>Session Not Indexed Yet</h2>
-          <p class="hp-empty">{detail.reason || 'No transcript found for this conversation ID.'}</p>
+          <h2>{t('session.notIndexed')}</h2>
+          <p class="hp-empty">{localizeCoreText(detail.reason, t) || t('session.noTranscript')}</p>
         </section>
       )}
 

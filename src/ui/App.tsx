@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { SessionDashboard } from './components/SessionDashboard';
+import { localeOption, useI18n } from './i18n';
 import type { PrismTransport, TransportState } from './transport-types';
 
 interface PrismAppProps {
@@ -8,6 +9,7 @@ interface PrismAppProps {
 }
 
 export function PrismApp({ transport }: PrismAppProps) {
+  const { t, setLocale, nextLocale } = useI18n();
   const [tState, setTState] = useState<TransportState>(() => transport.getState());
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
 
@@ -49,25 +51,34 @@ export function PrismApp({ transport }: PrismAppProps) {
           <div>
             <h1 class="hp-title">Hakiprism</h1>
             <p class="hp-subtitle">
-              {activeConvId ? 'Session Diagnostics Cockpit' : 'Cross-Session Global Context Overview'}
+              {activeConvId ? t('app.subtitle.session') : t('app.subtitle.overview')}
             </p>
           </div>
         </div>
 
         <div class="hp-actions">
+          <button
+            type="button"
+            class="hp-mini-pill"
+            onClick={() => setLocale(nextLocale)}
+            title={t('app.switchLanguage')}
+            aria-label={t('app.switchLanguage')}
+          >
+            {localeOption(nextLocale).shortLabel}
+          </button>
           {tState.mode === 'sidecar-aux' && tState.conversationId && activeConvId !== tState.conversationId && (
             <button type="button" class="hp-mini-pill accent" onClick={() => setActiveConvId(tState.conversationId)}>
-              Back to Current
+              {t('app.backToCurrent')}
             </button>
           )}
           <span class="hp-badge">
             <span class={`hp-dot ${tState.connected ? 'ok' : tState.error ? 'err' : 'warn'}`} />
-            {tState.mode === 'mcp-global' ? 'Global' : 'Sidecar'}
+            {t(tState.mode === 'mcp-global' ? 'app.mode.global' : 'app.mode.sidecar')}
           </span>
         </div>
       </header>
 
-      {tState.error && <div class="hp-alert">Transport error: {tState.error}</div>}
+      {tState.error && <div class="hp-alert">{t('app.transportError', { error: tState.error })}</div>}
 
       {tState.connected ? (
         activeConvId ? (
@@ -85,7 +96,7 @@ export function PrismApp({ transport }: PrismAppProps) {
         )
       ) : (
         <section class="hp-card">
-          <p class="hp-empty">Connecting to Antigravity host...</p>
+          <p class="hp-empty">{t('app.connecting')}</p>
         </section>
       )}
     </div>

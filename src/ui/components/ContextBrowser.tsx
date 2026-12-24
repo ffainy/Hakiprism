@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { fmtTokens } from '../format';
+import { useI18n, type TranslationKey } from '../i18n';
+import { localizeCoreText } from '../i18n/core-text';
 import type { PrismTransport } from '../transport-types';
 import type { BrowserItem, SessionStepsData, StepFullData } from '../types';
 
@@ -10,15 +12,22 @@ interface ContextBrowserProps {
   onClearUpToStep: () => void;
 }
 
-const CATEGORY_META: Array<{ id: string; label: string; color: string }> = [
-  { id: 'all', label: 'All', color: 'var(--hp-accent)' },
-  { id: 'user', label: 'User', color: 'var(--prism-user)' },
-  { id: 'injected', label: 'Injected', color: 'var(--prism-injected)' },
-  { id: 'skill', label: 'Skills', color: 'var(--prism-system)' },
-  { id: 'assistant', label: 'Assistant', color: 'var(--prism-thinking)' },
-  { id: 'tool_result', label: 'Tool Results', color: 'var(--prism-tool-io)' },
-  { id: 'event', label: 'Events', color: 'var(--hp-fg-dim)' },
+const CATEGORY_META: Array<{ id: string; labelKey: TranslationKey; color: string }> = [
+  { id: 'all', labelKey: 'category.all', color: 'var(--hp-accent)' },
+  { id: 'user', labelKey: 'category.user', color: 'var(--prism-user)' },
+  { id: 'injected', labelKey: 'category.injected', color: 'var(--prism-injected)' },
+  { id: 'skill', labelKey: 'category.skill', color: 'var(--prism-system)' },
+  { id: 'assistant', labelKey: 'category.assistant', color: 'var(--prism-thinking)' },
+  { id: 'tool_result', labelKey: 'category.tool_result', color: 'var(--prism-tool-io)' },
+  { id: 'event', labelKey: 'category.event', color: 'var(--hp-fg-dim)' },
 ];
+
+const ASSISTANT_PART_KEY = {
+  all: 'browser.parts.all',
+  thinking: 'browser.parts.thinking',
+  tools: 'browser.parts.tools',
+  answer: 'browser.parts.answer',
+} as const satisfies Record<string, TranslationKey>;
 
 function categoryColor(cat: string): string {
   return CATEGORY_META.find((c) => c.id === cat)?.color || 'var(--hp-fg-dim)';
@@ -30,6 +39,7 @@ export function ContextBrowser({
   upToStep,
   onClearUpToStep,
 }: ContextBrowserProps) {
+  const { t } = useI18n();
   const [data, setData] = useState<SessionStepsData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -113,28 +123,31 @@ export function ContextBrowser({
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
           <h2>
-            Context DNA Sequence
+            {t('browser.dnaTitle')}
             {data && (
               <span class="hp-approx-tag">
-                Turn {data.maxTurn} Δ+{fmtTokens(data.currentTurnDeltaTokens)} tok
+                {t('browser.turnDelta', {
+                  turn: data.maxTurn,
+                  tokens: fmtTokens(data.currentTurnDeltaTokens),
+                })}
               </span>
             )}
           </h2>
           <div class="hp-toolbar-inline">
             {upToStep !== null && (
               <button type="button" class="hp-mini-pill accent" onClick={onClearUpToStep}>
-                Snapshot ≤ #{upToStep} ✕
+                {t('browser.snapshot', { step: upToStep })}
               </button>
             )}
             <div class="hp-seg-group">
               <button type="button" class={`hp-seg-btn ${sort === 'order' ? 'active' : ''}`} onClick={() => setSort('order')}>
-                Reading Order
+                {t('browser.sort.order')}
               </button>
               <button type="button" class={`hp-seg-btn ${sort === 'largest' ? 'active' : ''}`} onClick={() => setSort('largest')}>
-                Heaviest First
+                {t('browser.sort.largest')}
               </button>
               <button type="button" class={`hp-seg-btn ${sort === 'newest' ? 'active' : ''}`} onClick={() => setSort('newest')}>
-                Newest
+                {t('browser.sort.newest')}
               </button>
             </div>
             <button
@@ -142,12 +155,12 @@ export function ContextBrowser({
               class={`hp-mini-pill ${rawMode ? 'accent' : ''}`}
               onClick={() => setRawMode((v) => !v)}
             >
-              {rawMode ? 'Raw' : 'Formatted'}
+              {rawMode ? t('browser.raw') : t('browser.formatted')}
             </button>
           </div>
         </div>
 
-        <div class="hp-dna-strip" aria-label="Context DNA sequence strip">
+        <div class="hp-dna-strip" aria-label={t('browser.dnaAria')}>
           {dnaSegments.map((seg) => {
             const pct = (seg.tokens / totalDnaTok) * 100;
             const isActive = expandedStep === seg.stepIndex;
@@ -160,7 +173,9 @@ export function ContextBrowser({
                   width: `${Math.max(0.35, pct)}%`,
                   background: categoryColor(seg.category),
                 }}
-                title={`#${seg.stepIndex} [${seg.category}] ${seg.label} (≈${fmtTokens(seg.tokens)} tok)`}
+                title={`#${seg.stepIndex} [${seg.category}] ${
+                  seg.category === 'user' ? seg.label : localizeCoreText(seg.label, t)
+                } (≈${fmtTokens(seg.tokens)} tok)`}
                 onClick={() => {
                   const hit = (data?.items || []).find((i) => i.stepIndex === seg.stepIndex);
                   if (hit) {
@@ -190,7 +205,7 @@ export function ContextBrowser({
                   onClick={() => setCategory(cat.id)}
                 >
                   <span class="hp-swatch-dot" style={{ background: cat.color, display: 'inline-block', marginRight: '5px' }} />
-                  {cat.label} ({count})
+                  {t(cat.labelKey)} ({count})
                   {info && info.tokens > 0 ? ` · ${fmtTokens(info.tokens)}` : ''}
                 </button>
               );
@@ -199,7 +214,7 @@ export function ContextBrowser({
           <input
             type="search"
             class="hp-input"
-            placeholder="Filter steps, tools, text..."
+            placeholder={t('browser.searchPlaceholder')}
             value={search}
             onInput={(e) => {
               setSearch((e.target as HTMLInputElement).value);
@@ -210,7 +225,7 @@ export function ContextBrowser({
 
         {category === 'assistant' && (
           <div class="hp-toolbar-inline">
-            <span class="hp-dim" style={{ fontSize: '11.5px' }}>Assistant parts:</span>
+            <span class="hp-dim" style={{ fontSize: '11.5px' }}>{t('browser.assistantParts')}</span>
             {(['all', 'thinking', 'tools', 'answer'] as const).map((f) => (
               <button
                 key={f}
@@ -218,7 +233,7 @@ export function ContextBrowser({
                 class={`hp-mini-pill ${assistantFilter === f ? 'accent' : ''}`}
                 onClick={() => setAssistantFilter(f)}
               >
-                {f}
+                {t(ASSISTANT_PART_KEY[f])}
               </button>
             ))}
           </div>
@@ -231,12 +246,12 @@ export function ContextBrowser({
       <section class="hp-card">
         <div class="hp-card-head">
           <h2>
-            Context Entries ({visibleItems.length} / {data?.totalItems ?? 0})
+            {t('browser.entries', { shown: visibleItems.length, total: data?.totalItems ?? 0 })}
           </h2>
           {data && data.totalPages > 1 && (
             <div class="hp-toolbar-inline">
               <button type="button" class="hp-mini-pill" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-                Prev
+                {t('browser.prev')}
               </button>
               <span class="hp-mono" style={{ fontSize: '11px' }}>
                 {page} / {data.totalPages}
@@ -247,14 +262,14 @@ export function ContextBrowser({
                 disabled={page >= data.totalPages}
                 onClick={() => setPage((p) => Math.min(data.totalPages, p + 1))}
               >
-                Next
+                {t('browser.next')}
               </button>
             </div>
           )}
         </div>
 
-        {loading && !data && <p class="hp-empty">Loading context entries...</p>}
-        {!loading && visibleItems.length === 0 && <p class="hp-empty">No matching entries.</p>}
+        {loading && !data && <p class="hp-empty">{t('browser.loading')}</p>}
+        {!loading && visibleItems.length === 0 && <p class="hp-empty">{t('browser.empty')}</p>}
 
         <div class="hp-browser-list">
           {visibleItems.map((item) => {
@@ -267,8 +282,14 @@ export function ContextBrowser({
                 <button type="button" class="hp-browser-head" onClick={() => void toggleExpand(item)}>
                   <span class="hp-swatch-bar" style={{ background: categoryColor(item.category) }} />
                   <span class="hp-mono hp-step-num">#{item.stepIndex}</span>
-                  <span class="hp-pill">{item.badge}</span>
-                  <span class="hp-browser-title">{item.title}</span>
+                  <span class="hp-pill">{localizeCoreText(item.badge, t)}</span>
+                  <span class="hp-browser-title">
+                    {item.category === 'user'
+                      ? item.title === '(empty user message)'
+                        ? t('core.text.emptyUserMessage')
+                        : item.title
+                      : localizeCoreText(item.title, t)}
+                  </span>
                   <span class="hp-browser-right hp-mono">
                     {item.durationMs ? <span class="hp-dim">{item.durationMs}ms</span> : null}
                     <span>≈{fmtTokens(item.tokens)}</span>
@@ -278,35 +299,37 @@ export function ContextBrowser({
 
                 {isOpen && (
                   <div class="hp-browser-body">
-                    {loadingFull === item.stepIndex && <p class="hp-dim">Loading full content...</p>}
+                    {loadingFull === item.stepIndex && <p class="hp-dim">{t('browser.loadingFull')}</p>}
 
                     {item.toolArgs && Object.keys(item.toolArgs).length > 0 && (
                       <div class="hp-subblock">
-                        <div class="hp-subblock-label">Tool Arguments</div>
+                        <div class="hp-subblock-label">{t('browser.toolArgs')}</div>
                         <pre class="hp-code">{JSON.stringify(item.toolArgs, null, 2)}</pre>
                       </div>
                     )}
 
                     {item.toolCalls && item.toolCalls.length > 0 && (
                       <div class="hp-subblock">
-                        <div class="hp-subblock-label">Tool Calls ({item.toolCalls.length})</div>
+                        <div class="hp-subblock-label">
+                          {t('browser.toolCalls', { count: item.toolCalls.length })}
+                        </div>
                         <pre class="hp-code">{JSON.stringify(item.toolCalls, null, 2)}</pre>
                       </div>
                     )}
 
                     {(full?.thinking || item.thinkingPreview) && (
                       <div class="hp-subblock">
-                        <div class="hp-subblock-label">Thinking</div>
+                        <div class="hp-subblock-label">{t('browser.thinking')}</div>
                         <pre class={`hp-code ${rawMode ? '' : 'wrap'}`}>{full?.thinking || item.thinkingPreview}</pre>
                       </div>
                     )}
 
                     <div class="hp-subblock">
                       <div class="hp-subblock-label">
-                        {item.category === 'assistant' ? 'Response' : 'Content'}
+                        {item.category === 'assistant' ? t('browser.response') : t('browser.content')}
                       </div>
                       <pre class={`hp-code ${rawMode ? '' : 'wrap'}`}>
-                        {full?.reply || full?.content || full?.error || item.preview || '(empty)'}
+                        {full?.reply || full?.content || full?.error || item.preview || t('browser.emptyContent')}
                       </pre>
                     </div>
                   </div>

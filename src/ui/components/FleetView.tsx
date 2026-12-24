@@ -1,6 +1,7 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
+import { useI18n, type TFunction } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { FleetNode, SessionFleetData } from '../types';
 
@@ -12,6 +13,7 @@ interface FleetViewProps {
 
 function renderTreeNodes(
   node: FleetNode | null,
+  t: TFunction,
   onSelectConversation?: (id: string) => void,
 ): JSX.Element[] {
   if (!node) return [];
@@ -31,14 +33,14 @@ function renderTreeNodes(
             <strong class="hp-fleet-title" title={n.title}>
               {n.title}
             </strong>
-            {n.isCurrent && <span class="hp-pill tone-ok">Viewing</span>}
+            {n.isCurrent && <span class="hp-pill tone-ok">{t('fleet.viewing')}</span>}
           </div>
           <div class="hp-fleet-sub hp-mono">
             <span>{n.lastModel || '—'}</span>
             <span>·</span>
             <span>{fmtTokens(n.totalTokens)} tok</span>
             <span>·</span>
-            <span>{n.stepCount} steps / {n.toolCallCount} tools</span>
+            <span>{t('fleet.stepsTools', { steps: n.stepCount, tools: n.toolCallCount })}</span>
             {n.activeMs > 0 && (
               <>
                 <span>·</span>
@@ -55,7 +57,7 @@ function renderTreeNodes(
             class="hp-mini-pill accent"
             onClick={() => onSelectConversation(n.conversationId)}
           >
-            Inspect →
+            {t('fleet.inspect')}
           </button>
         )}
       </div>,
@@ -70,6 +72,7 @@ function renderTreeNodes(
 }
 
 export function FleetView({ transport, conversationId, onSelectConversation }: FleetViewProps) {
+  const { t } = useI18n();
   const [data, setData] = useState<SessionFleetData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -87,21 +90,21 @@ export function FleetView({ transport, conversationId, onSelectConversation }: F
   if (loading) {
     return (
       <section class="hp-card">
-        <h2>Multi-Agent Fleet</h2>
-        <p class="hp-empty">Building subagent family tree and checking swarm board...</p>
+        <h2>{t('fleet.title')}</h2>
+        <p class="hp-empty">{t('fleet.loading')}</p>
       </section>
     );
   }
 
-  if (error) return <div class="hp-alert">Fleet error: {error}</div>;
+  if (error) return <div class="hp-alert">{t('fleet.error', { error })}</div>;
 
   return (
     <div class="hp-stack">
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>Subagent Family Tree ({data?.memberCount ?? 0} agents)</h2>
+          <h2>{t('fleet.treeTitle', { count: data?.memberCount ?? 0 })}</h2>
           <div class="hp-toolbar-inline hp-mono" style={{ fontSize: '11.5px' }}>
-            <span>Combined: {fmtTokens(data?.totalTokens)} tok</span>
+            <span>{t('fleet.combined', { tokens: fmtTokens(data?.totalTokens) })}</span>
             {typeof data?.totalCostUsd === 'number' && data.totalCostUsd > 0 && (
               <>
                 <span class="hp-dim">·</span>
@@ -109,44 +112,56 @@ export function FleetView({ transport, conversationId, onSelectConversation }: F
               </>
             )}
             <span class="hp-dim">·</span>
-            <span>{data?.totalToolCalls ?? 0} tool calls</span>
+            <span>{t('fleet.toolCalls', { count: data?.totalToolCalls ?? 0 })}</span>
           </div>
         </div>
 
         {data?.delegatedTotals && data.delegatedTotals.subagents.count > 0 && (
           <div class="hp-active-filters" style={{ marginBottom: '10px' }}>
             <span class="hp-pill">
-              Self: {fmtTokens(data.delegatedTotals.self.totalTokens)} tok (≈{fmtUsd(data.delegatedTotals.self.costUsd)})
+              {t('fleet.self', {
+                tokens: fmtTokens(data.delegatedTotals.self.totalTokens),
+                usd: fmtUsd(data.delegatedTotals.self.costUsd),
+              })}
             </span>
             <span class="hp-pill">
-              Subagents ({data.delegatedTotals.subagents.loadedCount}/{data.delegatedTotals.subagents.count}):{' '}
-              {fmtTokens(data.delegatedTotals.subagents.totalTokens)} tok (≈{fmtUsd(data.delegatedTotals.subagents.costUsd)})
+              {t('fleet.subagents', {
+                loaded: data.delegatedTotals.subagents.loadedCount,
+                count: data.delegatedTotals.subagents.count,
+                tokens: fmtTokens(data.delegatedTotals.subagents.totalTokens),
+                usd: fmtUsd(data.delegatedTotals.subagents.costUsd),
+              })}
             </span>
             <span class="hp-pill tone-ok">
-              Task Total: {fmtTokens(data.delegatedTotals.combined.totalTokens)} tok
-              {data.delegatedTotals.combined.truncated ? ' (partial)' : ''}
+              {t('fleet.taskTotal', { tokens: fmtTokens(data.delegatedTotals.combined.totalTokens) })}
+              {data.delegatedTotals.combined.truncated ? t('fleet.partial') : ''}
             </span>
           </div>
         )}
 
         {data?.root ? (
-          <div class="hp-fleet-tree">{renderTreeNodes(data.root, onSelectConversation)}</div>
+          <div class="hp-fleet-tree">{renderTreeNodes(data.root, t, onSelectConversation)}</div>
         ) : (
-          <p class="hp-empty">Standalone conversation (no parent or child subagents linked).</p>
+          <p class="hp-empty">{t('fleet.standalone')}</p>
         )}
       </section>
 
       {data?.swarm?.active && (
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Swarm Board ({data.swarm.members.length} members · {data.swarm.messages.length} posts)</h2>
+            <h2>
+              {t('fleet.swarmTitle', {
+                members: data.swarm.members.length,
+                posts: data.swarm.messages.length,
+              })}
+            </h2>
           </div>
 
           {data.swarm.members.length > 0 && (
             <div class="hp-chips">
               {data.swarm.members.map((m, idx) => (
                 <span key={idx} class="hp-chip">
-                  {String(m.name || m.role || `worker-${idx + 1}`)}
+                  {String(m.name || m.role || t('fleet.workerFallback', { n: idx + 1 }))}
                   {m.state ? <span class="hp-dim">({String(m.state)})</span> : null}
                 </span>
               ))}
@@ -159,7 +174,7 @@ export function FleetView({ transport, conversationId, onSelectConversation }: F
                 <div key={idx} class="hp-browser-item" style={{ padding: '8px 10px' }}>
                   <div class="hp-rank-top">
                     <span class="hp-mono" style={{ fontWeight: 650 }}>
-                      {String(msg.from || msg.sender || msg.author || 'member')}
+                      {String(msg.from || msg.sender || msg.author || t('fleet.memberFallback'))}
                     </span>
                     <span class="hp-dim hp-mono" style={{ fontSize: '10.5px' }}>
                       {String(msg.timestamp || msg.createdAt || '')}

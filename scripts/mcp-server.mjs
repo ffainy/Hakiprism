@@ -28,7 +28,7 @@ const VERSION = getPluginVersion();
 function readAppHtml() {
   if (!existsSync(APP_HTML_PATH)) {
     return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head><meta charset="utf-8" /><title>Hakiprism</title></head>
 <body style="font-family:system-ui,sans-serif;padding:24px;background:#131a14;color:#dcead7;">
   <h2>Hakiprism UI bundle not built</h2>

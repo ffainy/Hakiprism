@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
+import { useI18n, type TranslationKey } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { FileActivityItem, SessionActivityData } from '../types';
+
+const FILE_FILTER_KEY = {
+  all: 'files.filter.all',
+  modified: 'files.filter.modified',
+  read: 'files.filter.read',
+  search: 'files.filter.search',
+} as const satisfies Record<string, TranslationKey>;
 
 interface FileActivityProps {
   transport: PrismTransport;
@@ -17,6 +25,7 @@ interface PreviewState {
 }
 
 export function FileActivity({ transport, conversationId, onJumpStep }: FileActivityProps) {
+  const { t } = useI18n();
   const [data, setData] = useState<SessionActivityData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +61,7 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
         truncated: boolean;
       }>('file.preview', { path: file.path });
       if (!res.exists) {
-        setPreview({ path: file.path, loading: false, content: '', truncated: false, error: 'File no longer exists on disk.' });
+        setPreview({ path: file.path, loading: false, content: '', truncated: false, error: t('files.noExist') });
       } else {
         setPreview({ path: file.path, loading: false, content: res.content, truncated: res.truncated, error: null });
       }
@@ -70,13 +79,13 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
   if (loading) {
     return (
       <section class="hp-card">
-        <h2>File Activity</h2>
-        <p class="hp-empty">Aggregating file operations...</p>
+        <h2>{t('files.title')}</h2>
+        <p class="hp-empty">{t('files.loading')}</p>
       </section>
     );
   }
 
-  if (error) return <div class="hp-alert">File activity error: {error}</div>;
+  if (error) return <div class="hp-alert">{t('files.error', { error })}</div>;
 
   const totals = data?.fileTotals;
   const qLower = query.trim().toLowerCase();
@@ -93,7 +102,7 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
           <h2>
-            File Activity ({totals?.totalFiles ?? 0} files)
+            {t('files.count', { count: totals?.totalFiles ?? 0 })}
             {totals && (totals.addedLines > 0 || totals.removedLines > 0) && (
               <span class="hp-diff-summary">
                 <span class="hp-diff-add">+{totals.addedLines}</span>
@@ -109,19 +118,22 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
                 class={`hp-mini-pill ${opFilter === k ? 'accent' : ''}`}
                 onClick={() => setOpFilter(k)}
               >
-                {k === 'all'
-                  ? `All (${data?.files.length ?? 0})`
-                  : k === 'modified'
-                    ? `Write/Edit (${(totals?.writes ?? 0) + (totals?.edits ?? 0)})`
-                    : k === 'read'
-                      ? `Read (${totals?.reads ?? 0})`
-                      : `Search (${totals?.searches ?? 0})`}
+                {t(FILE_FILTER_KEY[k], {
+                  count:
+                    k === 'all'
+                      ? data?.files.length ?? 0
+                      : k === 'modified'
+                        ? (totals?.writes ?? 0) + (totals?.edits ?? 0)
+                        : k === 'read'
+                          ? totals?.reads ?? 0
+                          : totals?.searches ?? 0,
+                })}
               </button>
             ))}
             <input
               type="search"
               class="hp-input"
-              placeholder="Filter path..."
+              placeholder={t('files.pathPlaceholder')}
               value={query}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
             />
@@ -129,7 +141,7 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
         </div>
 
         {visibleFiles.length === 0 ? (
-          <p class="hp-empty">No matching file operations.</p>
+          <p class="hp-empty">{t('files.empty')}</p>
         ) : (
           <div class="hp-browser-list">
             {visibleFiles.map((f) => {
@@ -150,19 +162,27 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
                       <span class="hp-file-badges hp-mono">
                         {f.addedLines > 0 && <span class="hp-diff-add">+{f.addedLines}</span>}
                         {f.removedLines > 0 && <span class="hp-diff-del">-{f.removedLines}</span>}
-                        {f.writes > 0 && <span class="hp-pill tone-ok">W:{f.writes}</span>}
-                        {f.edits > 0 && <span class="hp-pill tone-warn">E:{f.edits}</span>}
-                        {f.reads > 0 && <span class="hp-pill">R:{f.reads}</span>}
-                        {f.searches > 0 && <span class="hp-pill">S:{f.searches}</span>}
+                        {f.writes > 0 && (
+                          <span class="hp-pill tone-ok">{t('files.badge.write', { count: f.writes })}</span>
+                        )}
+                        {f.edits > 0 && (
+                          <span class="hp-pill tone-warn">{t('files.badge.edit', { count: f.edits })}</span>
+                        )}
+                        {f.reads > 0 && (
+                          <span class="hp-pill">{t('files.badge.read', { count: f.reads })}</span>
+                        )}
+                        {f.searches > 0 && (
+                          <span class="hp-pill">{t('files.badge.search', { count: f.searches })}</span>
+                        )}
                       </span>
                     </button>
                     <button
                       type="button"
                       class="hp-mini-pill"
                       onClick={() => void handleOpenPreview(f)}
-                      title="Open file preview"
+                      title={t('files.previewTitle')}
                     >
-                      Preview
+                      {t('files.preview')}
                     </button>
                   </div>
 
@@ -182,7 +202,7 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
                               class="hp-mini-pill"
                               onClick={() => onJumpStep(ev.stepIndex)}
                             >
-                              Step #{ev.stepIndex} →
+                              {t('files.step', { step: ev.stepIndex })}
                             </button>
                           </div>
                         ))}
@@ -200,13 +220,16 @@ export function FileActivity({ transport, conversationId, onJumpStep }: FileActi
         <section class="hp-card">
           <div class="hp-card-head">
             <h2 class="hp-mono" style={{ textTransform: 'none', letterSpacing: 0 }}>
-              Preview: {preview.path} {preview.truncated ? '(first 64 KB)' : ''}
+              {t('files.previewHeader', {
+                path: preview.path,
+                suffix: preview.truncated ? t('files.first64') : '',
+              })}
             </h2>
             <button type="button" class="hp-mini-pill" onClick={() => setPreview(null)}>
-              Close ✕
+              {t('files.close')}
             </button>
           </div>
-          {preview.loading && <p class="hp-empty">Reading file...</p>}
+          {preview.loading && <p class="hp-empty">{t('files.reading')}</p>}
           {preview.error && <div class="hp-alert">{preview.error}</div>}
           {!preview.loading && !preview.error && <pre class="hp-code">{preview.content}</pre>}
         </section>

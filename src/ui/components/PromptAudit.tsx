@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { fmtTokens } from '../format';
+import { useI18n } from '../i18n';
+import { localizeCoreText } from '../i18n/core-text';
 import type { PrismTransport } from '../transport-types';
 import type { PromptAuditData } from '../types';
 
@@ -9,6 +11,7 @@ interface PromptAuditProps {
 }
 
 export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
+  const { t } = useI18n();
   const [data, setData] = useState<PromptAuditData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -29,22 +32,22 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
   if (loading) {
     return (
       <section class="hp-card">
-        <h2>AGY Prompt Budget Audit</h2>
-        <p class="hp-empty">Decoding latest gen_metadata protobuf...</p>
+        <h2>{t('audit.title')}</h2>
+        <p class="hp-empty">{t('audit.loading')}</p>
       </section>
     );
   }
 
   if (error) {
-    return <div class="hp-alert">Audit error: {error}</div>;
+    return <div class="hp-alert">{t('audit.error', { error })}</div>;
   }
 
   const hasHostBase = Boolean(data?.hostTokenBase?.available && data.hostTokenBase.groups.length > 0);
   if (!data || (!data.available && !hasHostBase)) {
     return (
       <section class="hp-card">
-        <h2>AGY Prompt Budget Audit</h2>
-        <p class="hp-empty">{data?.reason || 'No full gen_metadata payload available for this conversation.'}</p>
+        <h2>{t('audit.title')}</h2>
+        <p class="hp-empty">{localizeCoreText(data?.reason, t) || t('audit.noPayload')}</p>
       </section>
     );
   }
@@ -63,8 +66,8 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
         <section class="hp-card">
           <div class="hp-card-head hp-wrap">
             <h2>
-              Host Static Customization Budget{' '}
-              <span class="hp-approx-tag">GetTokenBase · Exact</span>
+              {t('audit.hostTitle')}{' '}
+              <span class="hp-approx-tag">{t('audit.hostTag')}</span>
             </h2>
             <span class="hp-pill tone-ok">{fmtTokens(data.hostTokenBase.totalTokens)} tok</span>
           </div>
@@ -119,30 +122,45 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
       <>
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>Fixed Prompt Overhead <span class="hp-approx-tag">≈ latest gen_metadata #{data.genMetadataIndex}</span></h2>
-          <span class="hp-pill">{data.modelDisplayName || data.responseModel || 'Active Model'}</span>
+          <h2>
+            {t('audit.fixedTitle')}{' '}
+            <span class="hp-approx-tag">{t('audit.fixedTag', { index: data.genMetadataIndex ?? 0 })}</span>
+          </h2>
+          <span class="hp-pill">{data.modelDisplayName || data.responseModel || t('audit.activeModel')}</span>
         </div>
 
         <div class="hp-audit-hero">
           <div>
             <div class="hp-stat-num">≈{fmtTokens(data.totalFixedTokens)} tok</div>
             <div class="hp-stat-sub">
-              System Prompt ≈{fmtTokens(data.systemPromptTokens)} ({sysPct}%) + {data.toolCount} Tool Schemas ≈{fmtTokens(data.toolSchemaTokens)} ({toolPct}%)
+              {t('audit.systemSummary', {
+                sysTokens: fmtTokens(data.systemPromptTokens),
+                sysPct,
+                toolCount: data.toolCount ?? 0,
+                toolTokens: fmtTokens(data.toolSchemaTokens),
+                toolPct,
+              })}
             </div>
           </div>
           <div class="hp-split-bar" style={{ height: '10px', width: '100%', maxWidth: '340px' }}>
-            <span style={{ width: `${sysPct}%`, background: 'var(--prism-system)' }} title={`System Prompt ${sysPct}%`} />
-            <span style={{ width: `${toolPct}%`, background: 'var(--prism-tools)' }} title={`Tool Schemas ${toolPct}%`} />
+            <span
+              style={{ width: `${sysPct}%`, background: 'var(--prism-system)' }}
+              title={t('audit.systemTitle', { pct: sysPct })}
+            />
+            <span
+              style={{ width: `${toolPct}%`, background: 'var(--prism-tools)' }}
+              title={t('audit.toolSchemasTitle', { pct: toolPct })}
+            />
           </div>
         </div>
-        {data.note && <p class="hp-note">{data.note}</p>}
+        {data.note && <p class="hp-note">{localizeCoreText(data.note, t)}</p>}
       </section>
 
       <div class="hp-grid">
         {/* 1. User Rules & Plugin AGENTS.md Ranking */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Rules & Plugin AGENTS.md ({data.rulesBreakdown?.length ?? 0})</h2>
+            <h2>{t('audit.rulesTitle', { count: data.rulesBreakdown?.length ?? 0 })}</h2>
             <span class="hp-mono hp-dim">
               ≈{fmtTokens((data.rulesBreakdown || []).reduce((s, r) => s + r.tokens, 0))} tok
             </span>
@@ -155,9 +173,9 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
                   <div class="hp-rank-top">
                     <span class="hp-rank-label" title={rule.sourcePath || rule.id}>
                       <span class={`hp-pill ${rule.scope === 'global' ? 'tone-ok' : ''}`} style={{ marginRight: '6px' }}>
-                        {rule.scope === 'global' ? 'GLOBAL' : 'PLUGIN'}
+                        {rule.scope === 'global' ? t('audit.scope.global') : t('audit.scope.plugin')}
                       </span>
-                      {rule.label}
+                      {localizeCoreText(rule.label, t)}
                     </span>
                     <span class="hp-mono">≈{fmtTokens(rule.tokens)} <span class="hp-dim">({pct}%)</span></span>
                   </div>
@@ -167,14 +185,14 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
                 </div>
               );
             })}
-            {(data.rulesBreakdown || []).length === 0 && <p class="hp-empty">No rule blocks parsed.</p>}
+            {(data.rulesBreakdown || []).length === 0 && <p class="hp-empty">{t('audit.noRules')}</p>}
           </div>
         </section>
 
         {/* 2. Tool Schema Groups Ranking */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Tool Schema Budget ({data.toolCount ?? 0} tools)</h2>
+            <h2>{t('audit.toolBudget', { count: data.toolCount ?? 0 })}</h2>
             <span class="hp-mono hp-dim">≈{fmtTokens(data.toolSchemaTokens)} tok</span>
           </div>
           <div class="hp-rank-list">
@@ -190,7 +208,8 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
                   >
                     <div class="hp-rank-top">
                       <span class="hp-rank-label">
-                        {isOpen ? '▾' : '▸'} {grp.group} <span class="hp-dim">({grp.count})</span>
+                        {isOpen ? '▾' : '▸'} {localizeCoreText(grp.group, t)}{' '}
+                        <span class="hp-dim">({grp.count})</span>
                       </span>
                       <span class="hp-mono">≈{fmtTokens(grp.tokens)} <span class="hp-dim">({pct}%)</span></span>
                     </div>
@@ -222,7 +241,7 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
         {/* 3. System Prompt Sections */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>System Prompt Sections ({data.systemSections?.length ?? 0})</h2>
+            <h2>{t('audit.systemSections', { count: data.systemSections?.length ?? 0 })}</h2>
             <span class="hp-mono hp-dim">≈{fmtTokens(data.systemPromptTokens)} tok</span>
           </div>
           <div class="hp-rank-list">
@@ -254,14 +273,17 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
         {/* 4. Skills & MCP Registry Inventory */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>Injected Skills & MCP Servers</h2>
+            <h2>{t('audit.skillsMcpTitle')}</h2>
             <span class="hp-mono hp-dim">
-              {data.skillsBreakdown?.length ?? 0} skills · {data.mcpServersBreakdown?.length ?? 0} MCP
+              {t('audit.skillsMcpSummary', {
+                skills: data.skillsBreakdown?.length ?? 0,
+                mcp: data.mcpServersBreakdown?.length ?? 0,
+              })}
             </span>
           </div>
           {(data.mcpServersBreakdown || []).length > 0 && (
             <div class="hp-subblock">
-              <div class="hp-subblock-label">MCP Servers (Eager / Lazy)</div>
+              <div class="hp-subblock-label">{t('audit.mcpServers')}</div>
               <div class="hp-chips">
                 {(data.mcpServersBreakdown || []).map((srv) => (
                   <span key={srv.serverName} class="hp-chip">
@@ -275,7 +297,7 @@ export function PromptAudit({ transport, conversationId }: PromptAuditProps) {
             </div>
           )}
           <div class="hp-subblock">
-            <div class="hp-subblock-label">Top Skills by Prompt Footprint</div>
+            <div class="hp-subblock-label">{t('audit.topSkills')}</div>
             <div class="hp-sub-rank">
               {(data.skillsBreakdown || []).slice(0, 12).map((sk) => (
                 <div key={sk.name} class="hp-sub-rank-row" title={sk.description}>

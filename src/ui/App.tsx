@@ -28,7 +28,23 @@ export function PrismApp({ transport }: PrismAppProps) {
       }
     });
 
-    return unsub;
+    const onBridgeNavigate = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object' || msg.type !== 'hakiaura-prism-navigate') return;
+      if (msg.view === 'overview') {
+        setActiveConvId(null);
+      } else if (msg.view === 'session') {
+        const rawCid = typeof msg.conversationId === 'string' ? msg.conversationId.trim() : '';
+        const safeCid = /^[a-zA-Z0-9._-]{4,128}$/.test(rawCid) ? rawCid : null;
+        setActiveConvId(safeCid || transport.getState().conversationId || null);
+      }
+    };
+    window.addEventListener('message', onBridgeNavigate);
+
+    return () => {
+      window.removeEventListener('message', onBridgeNavigate);
+      unsub();
+    };
   }, [transport]);
 
   return (

@@ -1136,3 +1136,103 @@ test('incremental SQLite index sync and live local AGY smoke verification', asyn
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('hud.snapshot aggregates speed sparkline, token breakdown, period totals, and projected quota', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-hud-'));
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const prevCliRoot = process.env.HAKIPRISM_AGY_CLI_ROOT;
+  const cid = '11111111-2222-3333-4444-555555555555';
+  const logsDir = join(tmpRoot, 'brain', cid, '.system_generated', 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  const nowIso = new Date().toISOString();
+  const lines = [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: nowIso, user_input: 'hello' }),
+    JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: nowIso,
+      model: 'gemini-4-neon',
+      input_tokens: 10000,
+      cache_read_tokens: 80000,
+      output_tokens: 1200,
+      reply: 'first reply',
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: nowIso,
+      model: 'gemini-4-neon',
+      input_tokens: 5000,
+      cache_read_tokens: 95000,
+      output_tokens: 1600,
+      reply: 'second reply',
+    }),
+  ];
+  writeFileSync(join(logsDir, 'transcript.jsonl'), lines.join('\n') + '\n', 'utf8');
+
+  process.env.HAKIPRISM_AGY_ROOT = tmpRoot;
+  process.env.HAKIPRISM_AGY_CLI_ROOT = join(tmpRoot, 'cli-none');
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+
+  try {
+    const lsMetaOverride = {
+      calls: [
+        { stepIndex: 1, hasActualUsage: true, inputTokens: 10000, cacheReadTokens: 80000, cacheWriteTokens: 0, outputTokens: 1200, rawOutputTokens: 1200, thinkingOutputTokens: 200, responseOutputTokens: 1000, responseTokensForTps: 1000, rateBasis: 'response', ttftMs: 1800, streamingMs: 10000, maxContextTokens: 512000, model: 'gemini-4-neon', modelDisplayName: 'Gemini 4 Neon' },
+        { stepIndex: 2, hasActualUsage: true, inputTokens: 5000, cacheReadTokens: 95000, cacheWriteTokens: 0, outputTokens: 1600, rawOutputTokens: 1600, thinkingOutputTokens: 400, responseOutputTokens: 1200, responseTokensForTps: 1200, rateBasis: 'response', ttftMs: 1400, streamingMs: 15000, maxContextTokens: 512000, model: 'gemini-4-neon', modelDisplayName: 'Gemini 4 Neon' },
+      ],
+      byStepIndex: new Map(),
+    };
+    for (const c of lsMetaOverride.calls) lsMetaOverride.byStepIndex.set(c.stepIndex, c);
+
+    const reset5h = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const resetWeek = new Date(Date.now() + 4 * 86_400_000).toISOString();
+    const quotaOverride = {
+      available: true,
+      source: 'mock',
+      fetchedAt: nowIso,
+      groups: [
+        {
+          id: 'gemini',
+          name: 'Gemini',
+          models: ['Gemini 4 Neon'],
+          windows: {
+            '5h': { available: true, remaining: 0.85, resetAt: reset5h },
+            weekly: { available: true, remaining: 0.65, resetAt: resetWeek },
+          },
+        },
+      ],
+    };
+
+    const snap = await handlePrismRoute(
+      'hud.snapshot',
+      { conversationId: cid },
+      { store, lsMetaOverride, quotaOverride },
+    );
+
+    assert.equal(snap.ok, true);
+    assert.equal(snap.found, true);
+    assert.equal(snap.speed.latestTps, 80);
+    assert.equal(snap.speed.peakTps, 100);
+    assert.equal(snap.speed.sparkline.length, 2);
+    assert.equal(snap.speed.responseOutputTokens, 2200);
+    assert.equal(snap.speed.outputTokens, 2800);
+    assert.equal(snap.tokens.session.totalTokens, 192800);
+    assert.ok(snap.tokens.todayTokens >= 192800);
+    assert.ok(snap.tokens.monthTokens >= snap.tokens.todayTokens);
+    assert.equal(snap.context.maxTokens, 512000);
+    assert.equal(snap.quota.available, true);
+    assert.equal(snap.quota.groups.length, 1);
+    const g = snap.quota.groups[0];
+    assert.equal(g.windows['5h'].remainingPct, 85);
+    assert.ok(g.windows['5h'].projectedRemainingPct !== null && g.windows['5h'].projectedRemainingPct < 85);
+    assert.equal(g.windows.weekly.remainingPct, 65);
+    assert.ok(['healthy', 'tight', 'critical', 'depleted'].includes(g.health));
+  } finally {
+    store.close();
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    if (prevCliRoot === undefined) delete process.env.HAKIPRISM_AGY_CLI_ROOT;
+    else process.env.HAKIPRISM_AGY_CLI_ROOT = prevCliRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

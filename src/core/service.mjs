@@ -1362,6 +1362,7 @@ async function buildQuotaSummary(params = {}, { store = sharedIndexStore, quotaO
       });
       enrichedWindows[winKind] = {
         ...win,
+        observedTokens: obsTokens,
         calibration: cal,
       };
     }
@@ -1381,6 +1382,242 @@ async function buildQuotaSummary(params = {}, { store = sharedIndexStore, quotaO
   };
 }
 
+function projectQuotaWindow(winKind, win, nowMs) {
+  if (!win || !win.available || typeof win.remaining !== 'number' || !Number.isFinite(win.remaining)) {
+    return { available: false };
+  }
+  const remainingPct = Math.round(Math.max(0, Math.min(1, win.remaining)) * 1000) / 10;
+  const resetMs = win.resetAt ? Date.parse(win.resetAt) : NaN;
+  const resetInMs = Number.isFinite(resetMs) ? Math.max(0, resetMs - nowMs) : null;
+  const cal = win.calibration || null;
+  const burnRate =
+    typeof cal?.burnRatePctPerHour === 'number' && Number.isFinite(cal.burnRatePctPerHour) && cal.burnRatePctPerHour > 0
+      ? cal.burnRatePctPerHour
+      : null;
+
+  let projectedRemainingPct = null;
+  if (resetInMs !== null && resetInMs > 0) {
+    const remHours = resetInMs / 3_600_000;
+    if (burnRate !== null) {
+      projectedRemainingPct = Math.max(0, Math.round((remainingPct - burnRate * remHours) * 10) / 10);
+    } else {
+      const windowMs = winKind === '5h' ? 5 * 3_600_000 : 7 * 86_400_000;
+      const elapsedMs = windowMs - resetInMs;
+      const usedPct = 100 - remainingPct;
+      if (elapsedMs >= windowMs * 0.08 && usedPct >= 3) {
+        const avgBurnPerHr = usedPct / (elapsedMs / 3_600_000);
+        projectedRemainingPct = Math.max(0, Math.round((remainingPct - avgBurnPerHr * remHours) * 10) / 10);
+      }
+    }
+  }
+
+  const projectedBurnPct =
+    projectedRemainingPct !== null
+      ? Math.max(0, Math.round((remainingPct - projectedRemainingPct) * 10) / 10)
+      : 0;
+
+  return {
+    available: true,
+    remainingPct,
+    resetAt: win.resetAt || null,
+    resetInMs,
+    observedTokens: typeof win.observedTokens === 'number' ? win.observedTokens : 0,
+    calibrated: Boolean(cal?.calibrated),
+    estimatedFullTokens: cal?.estimatedFullTokens ?? null,
+    estimatedFullUsd: cal?.estimatedFullUsd ?? null,
+    burnRatePctPerHour: burnRate,
+    etaDepletionMs: cal?.etaDepletionMs ?? null,
+    depletesBeforeReset: Boolean(cal?.depletesBeforeReset),
+    projectedRemainingPct,
+    projectedBurnPct,
+  };
+}
+
+function classifyQuotaHealth(win5h, winWeek) {
+  const candidates = [win5h, winWeek].filter((w) => w && w.available);
+  if (candidates.length === 0) return 'unknown';
+  let minRem = Infinity;
+  let minProj = Infinity;
+  let depletes = false;
+  for (const w of candidates) {
+    if (w.remainingPct < minRem) minRem = w.remainingPct;
+    if (w.projectedRemainingPct !== null && w.projectedRemainingPct < minProj) {
+      minProj = w.projectedRemainingPct;
+    }
+    if (w.depletesBeforeReset) depletes = true;
+  }
+  if (minRem <= 0) return 'depleted';
+  if (minRem <= 15 || depletes || minProj <= 5) return 'critical';
+  if (minRem <= 35 || minProj <= 25) return 'tight';
+  return 'healthy';
+}
+
+async function computeQuickPeriodTotals(store) {
+  const [{ rollups: desktopRollups }, { rollups: cliRollups }] = await Promise.all([
+    store.syncIndexAsync(),
+    syncCliUsageIndex(store.getDatabase()),
+  ]);
+
+  const now = new Date();
+  const todayKey = localDateKey(now.getTime());
+  const monthStartKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+
+  let todayTokens = 0;
+  let monthTokens = 0;
+
+  const accumulate = (rollupMap, skipSet = null) => {
+    for (const [convId, rollup] of rollupMap.entries()) {
+      if (skipSet && skipSet.has(convId)) continue;
+      for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
+        if (day < monthStartKey) continue;
+        const tok =
+          (b.inputTokens || 0) +
+          (b.cacheReadTokens || 0) +
+          (b.cacheWriteTokens || 0) +
+          (b.outputTokens || 0);
+        if (tok <= 0) continue;
+        monthTokens += tok;
+        if (day === todayKey) todayTokens += tok;
+      }
+    }
+  };
+
+  accumulate(desktopRollups);
+  accumulate(cliRollups, desktopRollups);
+
+  return { todayTokens, monthTokens };
+}
+
+async function buildHudSnapshot(params = {}, context = {}) {
+  const store = context.store || sharedIndexStore;
+  const rawCid = params.conversationId || context.conversationId || '';
+  const safeCid = sanitizeConversationId(rawCid);
+  const nowMs = Date.now();
+
+  const [detail, totals, rawQuota] = await Promise.all([
+    safeCid
+      ? buildSessionDetail(safeCid, {
+          store,
+          skipLs: Boolean(params.skipLs),
+          lsMetaOverride: context.lsMetaOverride || null,
+          hostContextOverride: context.hostContextOverride || null,
+          signal: context.signal || null,
+        }).catch(() => null)
+      : Promise.resolve(null),
+    params.includeTotals === false
+      ? Promise.resolve(null)
+      : computeQuickPeriodTotals(store).catch(() => ({ todayTokens: 0, monthTokens: 0 })),
+    params.includeQuota === false
+      ? Promise.resolve({ available: false, groups: [], fetchedAt: new Date(nowMs).toISOString() })
+      : buildQuotaSummary(
+          { forceRefresh: Boolean(params.forceQuotaRefresh) },
+          {
+            store,
+            quotaOverride: context.quotaOverride || null,
+            signal: context.signal || null,
+          },
+        ).catch(() => ({ available: false, groups: [], fetchedAt: new Date(nowMs).toISOString() })),
+  ]);
+
+  let speed = null;
+  let tokens = {
+    session: null,
+    todayTokens: totals?.todayTokens ?? null,
+    monthTokens: totals?.monthTokens ?? null,
+  };
+  let ctxWindow = null;
+
+  if (detail && detail.found) {
+    const timeline = Array.isArray(detail.timeline) ? detail.timeline : [];
+    const okPoints = timeline.filter((pt) => pt.rateStatus === 'ok' && pt.tps > 0);
+    const sparkline = okPoints.slice(-24).map((pt) => ({
+      i: pt.callIndex,
+      tps: pt.tps,
+      ttftMs: pt.ttftMs || 0,
+      out: pt.responseOutputTokens || pt.outputTokens || 0,
+    }));
+
+    speed = {
+      latestTps: detail.timingStats.latestTps,
+      avgTps: detail.timingStats.avgTps,
+      medianTps: detail.timingStats.medianTps,
+      peakTps: detail.timingStats.peakTps,
+      latestRateStatus: detail.timingStats.latestRateStatus,
+      rateBasis: detail.timingStats.rateBasis,
+      medianTtftMs: detail.timingStats.medianTtftMs,
+      activeMs: detail.timingStats.activeMs,
+      streamingTotalMs: detail.timingStats.streamingTotalMs,
+      ttftTotalMs: detail.timingStats.ttftTotalMs,
+      responseOutputTokens: detail.tokenStats.responseOutputTokens,
+      outputTokens: detail.tokenStats.outputTokens,
+      thinkingOutputTokens: detail.tokenStats.thinkingOutputTokens,
+      exactOutputSplit: detail.exactOutputSplit,
+      turns: detail.contextStats.turns,
+      steps: detail.contextStats.steps,
+      plannerCalls: detail.contextStats.plannerCalls,
+      measuredCount: okPoints.length,
+      excludedCount: detail.timingStats.excludedRateCount || 0,
+      sparkline,
+    };
+
+    tokens.session = {
+      totalTokens: detail.tokenStats.totalTokens,
+      cacheReadTokens: detail.tokenStats.cacheReadTokens,
+      cacheWriteTokens: detail.tokenStats.cacheWriteTokens,
+      inputTokens: detail.tokenStats.inputTokens,
+      outputTokens: detail.tokenStats.outputTokens,
+      cacheHitRate: detail.tokenStats.cacheHitRate,
+      costUsd: detail.tokenStats.costUsd,
+    };
+
+    ctxWindow = {
+      model: detail.contextStats.currentModel,
+      modelColor: detail.contextStats.modelColor,
+      usedTokens: detail.currentWindow.totalTokens,
+      maxTokens: detail.currentWindow.maxContextTokens,
+      pressurePct: detail.currentWindow.pressurePct,
+      source: detail.currentWindow.source,
+      approximate: detail.currentWindow.approximate,
+    };
+  }
+
+  const quotaGroups = Array.isArray(rawQuota?.groups)
+    ? rawQuota.groups.map((g) => {
+        const w5h = projectQuotaWindow('5h', g.windows?.['5h'], nowMs);
+        const wWeek = projectQuotaWindow('weekly', g.windows?.weekly, nowMs);
+        return {
+          id: g.id,
+          name: g.name,
+          family: g.family,
+          models: Array.isArray(g.models) ? g.models : [],
+          health: classifyQuotaHealth(w5h, wWeek),
+          windows: {
+            '5h': w5h,
+            weekly: wWeek,
+          },
+        };
+      })
+    : [];
+
+  return {
+    ok: true,
+    plugin: 'hakiprism',
+    version: getPluginVersion(),
+    fetchedAt: new Date(nowMs).toISOString(),
+    conversationId: safeCid || null,
+    found: Boolean(detail?.found),
+    status: detail?.status || 'idle',
+    speed,
+    tokens,
+    context: ctxWindow,
+    quota: {
+      available: Boolean(rawQuota?.available && quotaGroups.length > 0),
+      fetchedAt: rawQuota?.fetchedAt || new Date(nowMs).toISOString(),
+      groups: quotaGroups,
+    },
+  };
+}
+
 export async function handlePrismRoute(route, params = {}, context = {}) {
   const normalizedRoute = String(route || '').trim().replace(/^\/+/, '');
   const sqliteAvailable = await isNodeSqliteAvailable();
@@ -1390,6 +1627,9 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
     case 'ping':
     case 'health':
       return buildPingPayload(params, context, sqliteAvailable);
+
+    case 'hud.snapshot':
+      return buildHudSnapshot(params, context);
 
     case 'overview':
       return buildOverview(params, store);

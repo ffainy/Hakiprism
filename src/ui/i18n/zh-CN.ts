@@ -135,6 +135,7 @@ export const zhCN: Record<TranslationKey, string> = {
   // Session stats
   'stats.context.title': '上下文统计',
   'stats.context.windowPct': '窗口占用 {pct}%',
+  'stats.context.postCompact': '压缩后估算',
   'stats.context.turnsCalls': '轮次 / 模型调用',
   'stats.context.turnsCallsValue': '{turns} 轮 · {calls} 次调用',
   'stats.context.peakContext': '峰值上下文',
@@ -172,6 +173,7 @@ export const zhCN: Record<TranslationKey, string> = {
   'stats.timing.splitTitle': 'TTFT {ttft} · 流式 {stream} · 工具 {tools}',
   'stats.prism.title': '当前上下文棱镜',
   'stats.prism.hostExact': '宿主精确 · {tokens} tok',
+  'stats.prism.postCompact': '≈ 压缩后估算 · {tokens} tok',
   'stats.prism.estimate': '≈ 对齐至 {tokens} tok',
   'stats.prism.ofWindow': '占 {tokens} 的 %',
   'stats.prism.mix100': '100% 构成',

@@ -71,6 +71,7 @@ export interface SessionDetailData {
     peakContextTokens: number;
     maxContextTokens: number;
     pressurePct: number;
+    postCompaction?: boolean;
     mediaCount: number;
     fileReads: number;
     fileWrites: number;
@@ -116,6 +117,7 @@ export interface SessionDetailData {
     bands: ContextBands;
     source?: 'host' | 'estimate';
     hostGroups?: Array<{ id: string; name: string; tokens: number }> | null;
+    postCompaction?: boolean;
     approximate: boolean;
   };
   promptAuditSummary?: {

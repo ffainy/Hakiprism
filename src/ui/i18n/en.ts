@@ -133,6 +133,7 @@ export const en = {
   // Session stats
   'stats.context.title': 'Context Stats',
   'stats.context.windowPct': '{pct}% window',
+  'stats.context.postCompact': 'Post-compact',
   'stats.context.turnsCalls': 'Turns / Model Calls',
   'stats.context.turnsCallsValue': '{turns} turns · {calls} calls',
   'stats.context.peakContext': 'Peak Context',
@@ -170,6 +171,7 @@ export const en = {
   'stats.timing.splitTitle': 'TTFT {ttft} · Stream {stream} · Tools {tools}',
   'stats.prism.title': 'Current Context Prism',
   'stats.prism.hostExact': 'Host Exact · {tokens} tok',
+  'stats.prism.postCompact': '≈ Post-compact · {tokens} tok',
   'stats.prism.estimate': '≈ aligned to {tokens} tok',
   'stats.prism.ofWindow': '% of {tokens}',
   'stats.prism.mix100': '100% Mix',

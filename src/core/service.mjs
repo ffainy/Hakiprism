@@ -21,9 +21,99 @@ import { readLatestPromptAudit } from './proto-wire.mjs';
 import { QuotaCalibrationEngine } from './quota.mjs';
 import { classifyRates, summarizeRates } from './rate-quality.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
-import { classifyToolName, localDateKey } from './transcript.mjs';
+import { classifyToolName, isCompactionStepType, localDateKey } from './transcript.mjs';
 
 let sqliteCheckCache = null;
+
+// Bounded revision-keyed LRU cache for StreamAgentStateUpdates context usage.
+// Eliminates redundant streaming RPCs when a session revision is idle/settled,
+// and bounds post-compaction refresh retries (max 3 attempts: 3s -> 15s -> settled).
+const HOST_CONTEXT_LRU_MAX = 8;
+const POST_COMPACT_MAX_ATTEMPTS = 3;
+const POST_COMPACT_RETRY_MS = [3_000, 15_000];
+const IDLE_ERROR_RETRY_MS = 15_000;
+const POST_COMPACT_DROP_RATIO = 0.95;
+const hostContextCache = new Map();
+
+export function clearHostContextCache() {
+  hostContextCache.clear();
+}
+
+function touchHostContextCache(key, value) {
+  hostContextCache.delete(key);
+  hostContextCache.set(key, value);
+  while (hostContextCache.size > HOST_CONTEXT_LRU_MAX) {
+    const oldest = hostContextCache.keys().next().value;
+    if (oldest === undefined) break;
+    hostContextCache.delete(oldest);
+  }
+}
+
+async function resolveCachedHostContext({
+  conversationId,
+  revision,
+  postCompaction,
+  preCompactionTokens,
+  skipLs,
+  hostContextOverride,
+  fetcher = fetchStreamContextWindowUsage,
+  nowMs = Date.now(),
+  signal = null,
+}) {
+  if (hostContextOverride) return hostContextOverride;
+  if (skipLs) return null;
+
+  const existing = hostContextCache.get(conversationId) || null;
+  const sameRevision = Boolean(existing && existing.revision === revision);
+
+  if (sameRevision) {
+    if (!postCompaction) {
+      if (existing.settled || nowMs < existing.nextRetryAt) {
+        touchHostContextCache(conversationId, existing);
+        return existing.usage;
+      }
+    } else if (existing.settled || nowMs < existing.nextRetryAt) {
+      touchHostContextCache(conversationId, existing);
+      return existing.usage;
+    }
+  }
+
+  let fetched = null;
+  try {
+    fetched = await fetcher(conversationId, { signal });
+  } catch {
+    fetched = null;
+  }
+
+  const attempts = sameRevision ? existing.attempts + 1 : 1;
+  const effectiveUsage = fetched?.available ? fetched : sameRevision ? existing.usage : null;
+
+  let settled = false;
+  let nextRetryAt = nowMs + IDLE_ERROR_RETRY_MS;
+
+  if (postCompaction) {
+    const dropped = Boolean(
+      fetched?.available &&
+        (preCompactionTokens <= 0 || fetched.usedTokens < preCompactionTokens * POST_COMPACT_DROP_RATIO),
+    );
+    settled = dropped || attempts >= POST_COMPACT_MAX_ATTEMPTS;
+    const retryDelay = POST_COMPACT_RETRY_MS[Math.min(attempts - 1, POST_COMPACT_RETRY_MS.length - 1)];
+    nextRetryAt = settled ? Infinity : nowMs + retryDelay;
+  } else {
+    settled = Boolean(fetched?.available);
+    nextRetryAt = settled ? Infinity : nowMs + IDLE_ERROR_RETRY_MS;
+  }
+
+  touchHostContextCache(conversationId, {
+    revision,
+    usage: effectiveUsage,
+    attempts,
+    settled,
+    nextRetryAt,
+    updatedAt: nowMs,
+  });
+  return effectiveUsage;
+}
 
 async function isNodeSqliteAvailable() {
   if (sqliteCheckCache !== null) return sqliteCheckCache;
@@ -489,7 +579,15 @@ export function unionDurationMs(intervals) {
 
 async function buildSessionDetail(
   conversationId,
-  { store = sharedIndexStore, skipLs = false, lsMetaOverride = null, hostContextOverride = null, signal = null } = {},
+  {
+    store = sharedIndexStore,
+    skipLs = false,
+    lsMetaOverride = null,
+    hostContextOverride = null,
+    hostContextFetcher = null,
+    nowMs = Date.now(),
+    signal = null,
+  } = {},
 ) {
   const safeId = sanitizeConversationId(conversationId);
   if (!safeId) {
@@ -510,19 +608,29 @@ async function buildSessionDetail(
     };
   }
 
-  const [lsMeta, hostContextUsage, promptAudit] = await Promise.all([
+  const [lsMeta, promptAudit] = await Promise.all([
     lsMetaOverride
       ? Promise.resolve(lsMetaOverride)
       : skipLs
         ? Promise.resolve(null)
         : fetchGeneratorMetadata(safeId, { signal }),
-    hostContextOverride
-      ? Promise.resolve(hostContextOverride)
-      : skipLs || lsMetaOverride
-        ? Promise.resolve(null)
-        : fetchStreamContextWindowUsage(safeId, { signal }),
     Promise.resolve(readLatestPromptAudit(safeId)),
   ]);
+
+  // Single pass to collect compaction/checkpoint step indices so internal summary calls
+  // attached directly to compaction steps cannot mask post-compaction state.
+  const compactionIndices = new Set();
+  let lastCompactionStepIdx = -1;
+  let lastCompactionMs = 0;
+  for (const s of parsed.steps) {
+    if (isCompactionStepType(s.type) || isCompactionStepType(s.rawType)) {
+      compactionIndices.add(s.stepIndex);
+      if (s.stepIndex > lastCompactionStepIdx) {
+        lastCompactionStepIdx = s.stepIndex;
+        lastCompactionMs = s.createdMs || 0;
+      }
+    }
+  }
 
   const activity = extractActivity(parsed);
 
@@ -828,12 +936,56 @@ async function buildSessionDetail(
       ? lastActualPoint
       : latestPoint;
 
-  const hasHostGroups = Boolean(hostContextUsage?.available && hostContextUsage.groups?.length > 0);
-  const currentContextTokens =
-    activeContextPoint?.contextTotal || (hasHostGroups ? hostContextUsage.usedTokens : 0);
+  // Detect post-compaction state: latest compaction step occurred after the latest non-compaction model call.
+  let lastChatStepIdx = -1;
+  let lastChatCreatedMs = 0;
+  for (const pt of timeline) {
+    if (compactionIndices.has(pt.stepIndex)) continue;
+    const lsCall = lsMeta?.byStepIndex.get(pt.stepIndex);
+    if (
+      lsCall &&
+      Array.isArray(lsCall.stepIndices) &&
+      lsCall.stepIndices.length > 0 &&
+      lsCall.stepIndices.every((idx) => compactionIndices.has(idx))
+    ) {
+      continue;
+    }
+    if (pt.stepIndex > lastChatStepIdx) {
+      lastChatStepIdx = pt.stepIndex;
+      lastChatCreatedMs = pt.createdAt ? Date.parse(pt.createdAt) || 0 : 0;
+    }
+  }
+  const postCompaction =
+    lastCompactionStepIdx >= 0 &&
+    (lastCompactionStepIdx > lastChatStepIdx ||
+      (lastChatStepIdx < 0 && lastCompactionMs > 0 && lastCompactionMs >= lastChatCreatedMs));
+
+  const baseContextTokens = activeContextPoint?.contextTotal || 0;
+  const revisionKey = `${parsed.stepCount}:${timeline.length}:${lastCompactionStepIdx}`;
+  const skipStreamForOverride = Boolean(lsMetaOverride && !hostContextOverride && !hostContextFetcher);
+  const hostContextUsage = await resolveCachedHostContext({
+    conversationId: safeId,
+    revision: revisionKey,
+    postCompaction,
+    preCompactionTokens: baseContextTokens,
+    skipLs: skipLs || skipStreamForOverride,
+    hostContextOverride,
+    fetcher: hostContextFetcher || fetchStreamContextWindowUsage,
+    nowMs,
+    signal,
+  });
+
+  const hasHostUsage = Boolean(hostContextUsage?.available);
+  const hasHostGroups = Boolean(hasHostUsage && hostContextUsage.groups?.length > 0);
+  const usePostCompactionHost = Boolean(postCompaction && hasHostUsage);
+
+  const currentContextTokens = usePostCompactionHost
+    ? hostContextUsage.usedTokens
+    : activeContextPoint?.contextTotal || (hasHostUsage ? hostContextUsage.usedTokens : 0);
   const finalMaxCtx =
+    (usePostCompactionHost && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : 0) ||
     activeContextPoint?.maxContextTokens ||
-    (hasHostGroups && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : 0) ||
+    (hasHostUsage && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : 0) ||
     classifyModel(parsed.lastModel).maxContextTokens;
   const pressurePct = finalMaxCtx > 0 ? Math.round((currentContextTokens / finalMaxCtx) * 1000) / 10 : 0;
 
@@ -867,6 +1019,18 @@ async function buildSessionDetail(
       user: mappedUser,
       assistant: mappedAsst,
       toolIo: mappedToolIo,
+    };
+  } else if (usePostCompactionHost && currentContextTokens >= 0) {
+    // Scalar-only host post-compaction frame: rescale existing bands proportionally to the compacted total
+    const bandSum = Object.values(resolvedBands).reduce((a, b) => a + b, 0);
+    const ratio = bandSum > 0 ? currentContextTokens / bandSum : 0;
+    resolvedBands = {
+      system: Math.round((resolvedBands.system || 0) * ratio),
+      tools: Math.round((resolvedBands.tools || 0) * ratio),
+      user: Math.round((resolvedBands.user || 0) * ratio),
+      injected: Math.round((resolvedBands.injected || 0) * ratio),
+      assistant: Math.round((resolvedBands.assistant || 0) * ratio),
+      toolIo: Math.round((resolvedBands.toolIo || 0) * ratio),
     };
   }
   const totalPromptSum = totalInput + totalCacheRead + totalCacheWrite;
@@ -933,6 +1097,7 @@ async function buildSessionDetail(
       peakContextTokens: peakContext,
       maxContextTokens: finalMaxCtx,
       pressurePct,
+      postCompaction: usePostCompactionHost,
       mediaCount,
       fileReads: activity.fileTotals.reads,
       fileWrites: activity.fileTotals.writes + activity.fileTotals.edits,
@@ -972,17 +1137,20 @@ async function buildSessionDetail(
       timingReasons: rateSummary.timingReasons,
     },
     currentWindow: {
-      totalTokens: hasHostGroups ? hostContextUsage.usedTokens : currentContextTokens,
+      totalTokens: hasHostUsage ? hostContextUsage.usedTokens : currentContextTokens,
       maxContextTokens:
-        hasHostGroups && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : finalMaxCtx,
+        hasHostUsage && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : finalMaxCtx,
       pressurePct:
-        hasHostGroups && hostContextUsage.maxTokens > 0
-          ? Math.round((hostContextUsage.usedTokens / hostContextUsage.maxTokens) * 1000) / 10
+        hasHostUsage && (hostContextUsage.maxTokens || finalMaxCtx) > 0
+          ? Math.round(
+              (hostContextUsage.usedTokens / (hostContextUsage.maxTokens || finalMaxCtx)) * 1000,
+            ) / 10
           : pressurePct,
       bands: resolvedBands,
       source: hasHostGroups ? 'host' : 'estimate',
       hostGroups: hasHostGroups ? hostContextUsage.groups : null,
-      approximate: !hasHostGroups,
+      postCompaction: usePostCompactionHost,
+      approximate: !hasHostGroups || usePostCompactionHost,
     },
     promptAuditSummary: {
       available: promptAudit.available,
@@ -1501,6 +1669,8 @@ async function buildHudSnapshot(params = {}, context = {}) {
           skipLs: Boolean(params.skipLs),
           lsMetaOverride: context.lsMetaOverride || null,
           hostContextOverride: context.hostContextOverride || null,
+          hostContextFetcher: context.hostContextFetcher || null,
+          nowMs: typeof context.nowMs === 'number' ? context.nowMs : nowMs,
           signal: context.signal || null,
         }).catch(() => null)
       : Promise.resolve(null),
@@ -1577,6 +1747,7 @@ async function buildHudSnapshot(params = {}, context = {}) {
       maxTokens: detail.currentWindow.maxContextTokens,
       pressurePct: detail.currentWindow.pressurePct,
       source: detail.currentWindow.source,
+      postCompaction: Boolean(detail.contextStats.postCompaction),
       approximate: detail.currentWindow.approximate,
     };
   }
@@ -1647,6 +1818,8 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         skipLs: Boolean(params.skipLs),
         lsMetaOverride: context.lsMetaOverride || null,
         hostContextOverride: context.hostContextOverride || null,
+        hostContextFetcher: context.hostContextFetcher || null,
+        nowMs: typeof context.nowMs === 'number' ? context.nowMs : Date.now(),
         signal: context.signal || null,
       });
 

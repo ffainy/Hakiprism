@@ -56,12 +56,19 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           <div class="hp-card-head">
             <h2>{t('stats.context.title')}</h2>
             <span class={`hp-pill tone-${pressureTone}`}>
+              {ctx.postCompaction ? '≈ ' : ''}
               {t('stats.context.windowPct', { pct: win.pressurePct })}
             </span>
           </div>
           <div class="hp-stat-hero">
-            <span class="hp-stat-num">{fmtTokens(ctx.currentContextTokens)}</span>
-            <span class="hp-stat-sub">/ {fmtTokens(ctx.maxContextTokens)}</span>
+            <span class="hp-stat-num">
+              {ctx.postCompaction ? '≈' : ''}
+              {fmtTokens(ctx.currentContextTokens)}
+            </span>
+            <span class="hp-stat-sub">
+              / {fmtTokens(ctx.maxContextTokens)}
+              {ctx.postCompaction ? ` · ${t('stats.context.postCompact')}` : ''}
+            </span>
           </div>
           <dl class="hp-kv-list">
             <div class="hp-kv">
@@ -245,9 +252,11 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           <h2>
             {t('stats.prism.title')}{' '}
             <span class="hp-approx-tag">
-              {win.source === 'host'
-                ? t('stats.prism.hostExact', { tokens: fmtTokens(win.totalTokens) })
-                : t('stats.prism.estimate', { tokens: fmtTokens(win.totalTokens) })}
+              {win.postCompaction
+                ? t('stats.prism.postCompact', { tokens: fmtTokens(win.totalTokens) })
+                : win.source === 'host'
+                  ? t('stats.prism.hostExact', { tokens: fmtTokens(win.totalTokens) })
+                  : t('stats.prism.estimate', { tokens: fmtTokens(win.totalTokens) })}
             </span>
           </h2>
           <div class="hp-seg-group">

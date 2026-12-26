@@ -508,33 +508,35 @@ export function normalizeHostContextUsage(input) {
   const usedTokens = parseTokenCount(root.estimatedTokensUsed ?? root.usedTokens);
   const rawMax = parseTokenCount(root.maxContextTokens ?? root.maxTokens);
   const maxTokens = rawMax && rawMax > 0 ? rawMax : null;
-  if (usedTokens === null || !Array.isArray(root.tokenGroups)) return null;
+  if (usedTokens === null) return null;
 
   const byId = new Map();
-  for (const raw of root.tokenGroups) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    const type = cleanLabel(raw.type, 48);
-    const name = cleanLabel(raw.name, 64);
-    const id = HOST_GROUP_IDS.get(type) || HOST_GROUP_IDS.get(name.toLowerCase()) || 'other';
-    const tokens = parseTokenCount(raw.numTokens ?? raw.tokens);
-    if (tokens === null) continue;
-    const prev = byId.get(id);
-    byId.set(id, { id, name: prev?.name || name || id, tokens: (prev?.tokens || 0) + tokens });
+  if (Array.isArray(root.tokenGroups)) {
+    for (const raw of root.tokenGroups) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const type = cleanLabel(raw.type, 48);
+      const name = cleanLabel(raw.name, 64);
+      const id = HOST_GROUP_IDS.get(type) || HOST_GROUP_IDS.get(name.toLowerCase()) || 'other';
+      const tokens = parseTokenCount(raw.numTokens ?? raw.tokens);
+      if (tokens === null) continue;
+      const prev = byId.get(id);
+      byId.set(id, { id, name: prev?.name || name || id, tokens: (prev?.tokens || 0) + tokens });
+    }
   }
-  if (byId.size === 0) return null;
 
-  const accounted = [...byId.values()].reduce((sum, g) => sum + g.tokens, 0);
-  if (usedTokens > accounted) {
-    const prevOther = byId.get('other');
-    byId.set('other', {
-      id: 'other',
-      name: prevOther?.name || 'Other',
-      tokens: (prevOther?.tokens || 0) + (usedTokens - accounted),
-    });
+  if (byId.size > 0) {
+    const accounted = [...byId.values()].reduce((sum, g) => sum + g.tokens, 0);
+    if (usedTokens > accounted) {
+      const prevOther = byId.get('other');
+      byId.set('other', {
+        id: 'other',
+        name: prevOther?.name || 'Other',
+        tokens: (prevOther?.tokens || 0) + (usedTokens - accounted),
+      });
+    }
   }
 
   const groups = HOST_GROUP_ORDER.map((id) => byId.get(id)).filter((g) => g && g.tokens > 0);
-  if (groups.length === 0) return null;
 
   return {
     available: true,
@@ -542,6 +544,7 @@ export function normalizeHostContextUsage(input) {
     usedTokens,
     maxTokens,
     groups,
+    hasGroups: groups.length > 0,
   };
 }
 

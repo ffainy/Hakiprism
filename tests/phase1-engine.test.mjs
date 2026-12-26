@@ -34,7 +34,7 @@ import {
 import { decodeGenMetadataBlob, parseWireFields, readLatestPromptAudit } from '../src/core/proto-wire.mjs';
 import { computeBurnRateAndEta, computeTheilSenSlope, QuotaCalibrationEngine } from '../src/core/quota.mjs';
 import { classifyRates, summarizeRates } from '../src/core/rate-quality.mjs';
-import { handlePrismRoute, unionDurationMs } from '../src/core/service.mjs';
+import { clearHostContextCache, handlePrismRoute, unionDurationMs } from '../src/core/service.mjs';
 import { listConversationSummaries, normalizeWorkspaceUri } from '../src/core/summaries.mjs';
 import {
   extractShellProgram,
@@ -1233,6 +1233,188 @@ test('hud.snapshot aggregates speed sparkline, token breakdown, period totals, a
     else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
     if (prevCliRoot === undefined) delete process.env.HAKIPRISM_AGY_CLI_ROOT;
     else process.env.HAKIPRISM_AGY_CLI_ROOT = prevCliRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('post-compaction sync uses cached host state stream, handles scalar frames, retries, and restores API exact on next turn', async () => {
+  // Scalar-only host frame without tokenGroups must normalize cleanly
+  const scalarHost = normalizeHostContextUsage({
+    update: { contextWindowUsage: { estimatedTokensUsed: 36000 } },
+  });
+  assert.equal(scalarHost?.available, true);
+  assert.equal(scalarHost?.usedTokens, 36000);
+  assert.equal(scalarHost?.maxTokens, null);
+  assert.equal(scalarHost?.hasGroups, false);
+  assert.deepEqual(scalarHost?.groups, []);
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-compact-'));
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+  clearHostContextCache();
+
+  try {
+    const cid = 'compact-sync-conv-1';
+    const logsDir = join(tmpRoot, 'brain', cid, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tp = join(logsDir, 'transcript.jsonl');
+
+    const preCompactLines = [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-12-26T01:00:00Z',
+        content: '<USER_REQUEST>Long session before compact</USER_REQUEST>',
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-26T01:00:05Z',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 40000,
+        cache_read_tokens: 120000,
+        output_tokens: 800,
+        content: 'Big context reply',
+      },
+      {
+        step_index: 2,
+        type: 'COMPACTION',
+        created_at: '2026-12-26T01:01:00Z',
+        content: 'Compacted checkpoint summary',
+      },
+    ];
+    writeFileSync(tp, preCompactLines.map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+    process.env.HAKIPRISM_AGY_ROOT = tmpRoot;
+
+    const lsMeta = fetchGeneratorMetadataFromList([
+      {
+        stepIndices: [1],
+        chatModel: {
+          responseModel: 'claude-sonnet-4-6',
+          usage: { inputTokens: 40000, cacheReadTokens: 120000, outputTokens: 800 },
+          chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 200_000 } },
+        },
+      },
+    ]);
+
+    // 1st attempt: host hasn't dropped yet (still 158k >= 95% of 160k) -> retries after 3s
+    let fetchCalls = 0;
+    const hostResponses = [
+      { available: true, source: 'StreamAgentStateUpdates', usedTokens: 158_000, maxTokens: null, groups: [], hasGroups: false },
+      { available: true, source: 'StreamAgentStateUpdates', usedTokens: 34_000, maxTokens: null, groups: [], hasGroups: false },
+    ];
+    const fetcher = async () => {
+      const idx = Math.min(fetchCalls, hostResponses.length - 1);
+      fetchCalls += 1;
+      return hostResponses[idx];
+    };
+
+    const baseNow = 1_798_000_000_000;
+    const first = await handlePrismRoute(
+      'session.detail',
+      { conversationId: cid },
+      { store, lsMetaOverride: lsMeta, hostContextFetcher: fetcher, nowMs: baseNow },
+    );
+    assert.equal(fetchCalls, 1);
+    assert.equal(first.contextStats.postCompaction, true);
+    assert.equal(first.contextStats.currentContextTokens, 158_000);
+    assert.equal(first.contextStats.maxContextTokens, 200_000);
+
+    // Within 3s retry backoff: must NOT hit fetcher again
+    const withinBackoff = await handlePrismRoute(
+      'session.detail',
+      { conversationId: cid },
+      { store, lsMetaOverride: lsMeta, hostContextFetcher: fetcher, nowMs: baseNow + 1_500 },
+    );
+    assert.equal(fetchCalls, 1);
+    assert.equal(withinBackoff.contextStats.currentContextTokens, 158_000);
+
+    // After 3s backoff: 2nd attempt observes drop to 34k (< 95%) -> settles immediately
+    const settled = await handlePrismRoute(
+      'session.detail',
+      { conversationId: cid },
+      { store, lsMetaOverride: lsMeta, hostContextFetcher: fetcher, nowMs: baseNow + 3_500 },
+    );
+    assert.equal(fetchCalls, 2);
+    assert.equal(settled.contextStats.postCompaction, true);
+    assert.equal(settled.contextStats.currentContextTokens, 34_000);
+    assert.equal(settled.contextStats.pressurePct, 17);
+    assert.equal(settled.currentWindow.postCompaction, true);
+    assert.equal(settled.currentWindow.approximate, true);
+
+    // Subsequent idle calls & hud.snapshot MUST reuse settled cache (0 extra streaming RPCs!)
+    const idleDetail = await handlePrismRoute(
+      'session.detail',
+      { conversationId: cid },
+      { store, lsMetaOverride: lsMeta, hostContextFetcher: fetcher, nowMs: baseNow + 60_000 },
+    );
+    assert.equal(fetchCalls, 2);
+    assert.equal(idleDetail.contextStats.currentContextTokens, 34_000);
+
+    const hudSnap = await handlePrismRoute(
+      'hud.snapshot',
+      { conversationId: cid, includeTotals: false, includeQuota: false },
+      { store, lsMetaOverride: lsMeta, hostContextFetcher: fetcher, nowMs: baseNow + 90_000 },
+    );
+    assert.equal(fetchCalls, 2);
+    assert.equal(hudSnap.context.usedTokens, 34_000);
+    assert.equal(hudSnap.context.pressurePct, 17);
+    assert.equal(hudSnap.context.postCompaction, true);
+
+    // Next real user turn + PLANNER_RESPONSE after compaction restores exact API context
+    const afterNextTurn = [
+      ...preCompactLines,
+      {
+        step_index: 3,
+        type: 'USER_INPUT',
+        created_at: '2026-12-26T01:02:00Z',
+        content: '<USER_REQUEST>Next question after compact</USER_REQUEST>',
+      },
+      {
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-26T01:02:04Z',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 12000,
+        cache_read_tokens: 28000,
+        output_tokens: 500,
+        content: 'Fresh compacted answer',
+      },
+    ];
+    writeFileSync(tp, afterNextTurn.map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+
+    const lsMetaNext = fetchGeneratorMetadataFromList([
+      {
+        stepIndices: [1],
+        chatModel: {
+          responseModel: 'claude-sonnet-4-6',
+          usage: { inputTokens: 40000, cacheReadTokens: 120000, outputTokens: 800 },
+          chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 200_000 } },
+        },
+      },
+      {
+        stepIndices: [4],
+        chatModel: {
+          responseModel: 'claude-sonnet-4-6',
+          usage: { inputTokens: 12000, cacheReadTokens: 28000, outputTokens: 500 },
+          chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 200_000 } },
+        },
+      },
+    ]);
+
+    const recovered = await handlePrismRoute(
+      'session.detail',
+      { conversationId: cid },
+      { store, lsMetaOverride: lsMetaNext, hostContextFetcher: fetcher, nowMs: baseNow + 120_000 },
+    );
+    assert.equal(recovered.contextStats.postCompaction, false);
+    assert.equal(recovered.contextStats.currentContextTokens, 40_000);
+    assert.equal(recovered.contextStats.pressurePct, 20);
+  } finally {
+    clearHostContextCache();
+    store.close();
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

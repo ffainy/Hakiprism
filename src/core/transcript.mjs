@@ -88,6 +88,16 @@ export function extractSlashSkillFromUserText(text) {
   return m ? `/${m[1]}` : null;
 }
 
+export function isCompactionStepType(type) {
+  const norm = String(type || '').trim().toUpperCase();
+  return (
+    norm === 'CHECKPOINT' ||
+    norm === 'COMPACTION' ||
+    norm === 'CORTEX_STEP_TYPE_CHECKPOINT' ||
+    norm === 'CORTEX_STEP_TYPE_COMPACTION'
+  );
+}
+
 export function classifyToolName(toolName) {
   const name = String(toolName || '').trim();
   if (!name) return { kind: 'unknown', label: 'unknown', server: null };
@@ -379,7 +389,7 @@ function foldTranscriptRow(state, obj) {
       dm.outputTokens += outTok;
       dm.costUsd = Math.round((dm.costUsd + cost) * 10_000) / 10_000;
     }
-  } else if (type === 'CHECKPOINT') {
+  } else if (isCompactionStepType(type)) {
     state.checkpointCount += 1;
     if (day !== 'unknown') {
       const b = (state.dailyBuckets[day] ||= createDailyBucket());
@@ -798,13 +808,14 @@ export function parseConversationTranscript(conversationId, { preferFull = false
         estimatedTokens: estimateTokens(parsedTs.body),
         truncated: Boolean(r.truncated_fields),
       });
-    } else if (type === 'CHECKPOINT') {
+    } else if (isCompactionStepType(type)) {
       pendingToolCalls = [];
       const fullContent = String(r.content || r.summary || '');
       steps.push({
         stepIndex,
         turn: currentTurn,
-        type,
+        type: 'CHECKPOINT',
+        rawType: type,
         source: r.source || 'SYSTEM',
         status: r.status || 'DONE',
         createdAt,

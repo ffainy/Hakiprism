@@ -171,6 +171,80 @@ export function computeBurnRateAndEta(samples, livePoint, remainingFraction, res
   };
 }
 
+/**
+ * Projects linear depletion through the reset boundary and classifies quota pace
+ * into four tiers ('comfortable' | 'tight' | 'runs_out_early' | 'depleted').
+ * Shared by both `quota.summary` (Overview UI) and `hud.snapshot`.
+ */
+export function computeQuotaPace({
+  windowKind,
+  remainingFraction,
+  resetAt = null,
+  burnRatePctPerHour = null,
+  depletesBeforeReset = false,
+  nowMs = Date.now(),
+}) {
+  if (typeof remainingFraction !== 'number' || !Number.isFinite(remainingFraction)) {
+    return {
+      remainingPct: null,
+      resetInMs: null,
+      projectedRemainingPct: null,
+      projectedBurnPct: 0,
+      pace: null,
+    };
+  }
+
+  const remainingPct = Math.round(Math.max(0, Math.min(1, remainingFraction)) * 1000) / 10;
+  const resetMs = resetAt ? Date.parse(resetAt) : NaN;
+  const resetInMs = Number.isFinite(resetMs) ? Math.max(0, resetMs - nowMs) : null;
+  const burnRate =
+    typeof burnRatePctPerHour === 'number' && Number.isFinite(burnRatePctPerHour) && burnRatePctPerHour > 0
+      ? burnRatePctPerHour
+      : null;
+
+  let projectedRemainingPct = null;
+  if (remainingPct <= 0) {
+    projectedRemainingPct = 0;
+  } else if (resetInMs !== null && resetInMs > 0) {
+    const remHours = resetInMs / 3_600_000;
+    if (burnRate !== null) {
+      projectedRemainingPct = Math.max(0, Math.round((remainingPct - burnRate * remHours) * 10) / 10);
+    } else {
+      const windowMs = windowKind === '5h' ? 5 * 3_600_000 : 7 * 86_400_000;
+      const elapsedMs = windowMs - resetInMs;
+      const usedPct = 100 - remainingPct;
+      if (elapsedMs >= windowMs * 0.08 && usedPct >= 3) {
+        const avgBurnPerHr = usedPct / (elapsedMs / 3_600_000);
+        projectedRemainingPct = Math.max(0, Math.round((remainingPct - avgBurnPerHr * remHours) * 10) / 10);
+      }
+    }
+  }
+
+  const projectedBurnPct =
+    projectedRemainingPct !== null
+      ? Math.max(0, Math.round((remainingPct - projectedRemainingPct) * 10) / 10)
+      : 0;
+
+  let pace = null;
+  if (remainingPct <= 0) {
+    pace = 'depleted';
+  } else if (depletesBeforeReset || (projectedRemainingPct !== null && projectedRemainingPct <= 2)) {
+    pace = 'runs_out_early';
+  } else if (remainingPct <= 35 || (projectedRemainingPct !== null && projectedRemainingPct <= 25)) {
+    pace = 'tight';
+  } else if (projectedRemainingPct !== null || remainingPct > 35) {
+    pace = 'comfortable';
+  }
+
+  return {
+    remainingPct,
+    resetInMs,
+    projectedRemainingPct,
+    projectedBurnPct,
+    pace,
+  };
+}
+
 function createEmptyEntry(resetAt = null) {
   return {
     resetAt,

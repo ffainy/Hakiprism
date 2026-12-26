@@ -295,22 +295,69 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   const pct =
                     typeof win.remaining === 'number' ? Math.round(win.remaining * 1000) / 10 : null;
                   const cal = win.calibration;
+                  const proj = win.projection;
+                  const pace = proj?.pace || null;
                   const tone =
-                    pct !== null && pct <= 15
+                    pace === 'depleted' || pace === 'runs_out_early' || (pct !== null && pct <= 15)
                       ? 'var(--hp-err)'
-                      : pct !== null && pct <= 35
+                      : pace === 'tight' || (pct !== null && pct <= 35)
                         ? 'var(--hp-warn)'
                         : 'var(--hp-ok)';
+                  const paceToneClass =
+                    pace === 'depleted' || pace === 'runs_out_early'
+                      ? 'tone-err'
+                      : pace === 'tight'
+                        ? 'tone-warn'
+                        : 'tone-ok';
+                  const paceLabel =
+                    pace === 'depleted'
+                      ? t('quota.pace.depleted')
+                      : pace === 'runs_out_early'
+                        ? t('quota.pace.runsOutEarly')
+                        : pace === 'tight'
+                          ? t('quota.pace.tight')
+                          : pace === 'comfortable'
+                            ? t('quota.pace.comfortable')
+                            : null;
+                  const projectedBurnPct =
+                    pct !== null && proj && proj.projectedBurnPct > 0
+                      ? Math.min(pct, proj.projectedBurnPct)
+                      : 0;
+                  const safePct = pct !== null ? Math.max(0, pct - projectedBurnPct) : 0;
+                  const barTitle =
+                    pct !== null && proj?.projectedRemainingPct !== null && proj?.projectedRemainingPct !== undefined
+                      ? t('quota.forecastTooltip', {
+                          remaining: pct,
+                          projected: proj.projectedRemainingPct,
+                          burn: projectedBurnPct,
+                        })
+                      : undefined;
                   return (
                     <div key={wk} style={{ marginTop: '6px' }}>
                       <div class="hp-rank-top" style={{ fontSize: '11.5px' }}>
-                        <span>{wk === '5h' ? t('quota.window.5h') : t('quota.window.weekly')}</span>
+                        <span class="hp-quota-win-label">
+                          {wk === '5h' ? t('quota.window.5h') : t('quota.window.weekly')}
+                          {paceLabel && (
+                            <span class={`hp-pill hp-pace-pill ${paceToneClass}`}>{paceLabel}</span>
+                          )}
+                        </span>
                         <span class="hp-mono" style={{ color: tone }}>
                           {pct !== null ? t('quota.percentLeft', { pct }) : t('quota.na')}
                         </span>
                       </div>
-                      <div class="hp-bar-bg">
-                        <span style={{ width: `${pct !== null ? Math.max(2, pct) : 0}%`, background: tone }} />
+                      <div class="hp-quota-track" title={barTitle}>
+                        {safePct > 0 && (
+                          <span
+                            class="hp-quota-solid"
+                            style={{ width: `${Math.max(1.5, safePct)}%`, background: tone }}
+                          />
+                        )}
+                        {projectedBurnPct > 0 && (
+                          <span
+                            class={`hp-quota-hatched ${paceToneClass}`}
+                            style={{ width: `${Math.max(1.5, projectedBurnPct)}%` }}
+                          />
+                        )}
                       </div>
                       <div class="hp-dim hp-mono" style={{ fontSize: '10.5px', marginTop: '2px' }}>
                         {cal?.calibrated && cal.estimatedFullTokens

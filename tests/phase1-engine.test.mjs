@@ -33,7 +33,7 @@ import {
   quotaFamily,
 } from '../src/core/pricing.mjs';
 import { decodeGenMetadataBlob, parseWireFields, readLatestPromptAudit } from '../src/core/proto-wire.mjs';
-import { computeBurnRateAndEta, computeTheilSenSlope, QuotaCalibrationEngine } from '../src/core/quota.mjs';
+import { computeBurnRateAndEta, computeQuotaPace, computeTheilSenSlope, QuotaCalibrationEngine } from '../src/core/quota.mjs';
 import { classifyRates, summarizeRates } from '../src/core/rate-quality.mjs';
 import { clearHostContextCache, handlePrismRoute, unionDurationMs } from '../src/core/service.mjs';
 import { listConversationSummaries, normalizeWorkspaceUri } from '../src/core/summaries.mjs';
@@ -1481,6 +1481,107 @@ test('time-gated stream yields avoid per-chunk stalls and SQLite in-place migrat
       legacyDb.close();
     }
   } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('computeQuotaPace classifies comfortable, tight, runs_out_early, depleted and feeds quota.summary projection', async () => {
+  const now = Date.parse('2026-12-26T02:00:00Z');
+  const resetIn3h = new Date(now + 3 * 3_600_000).toISOString();
+
+  // Comfortable: 80% remaining, burning 10%/h over 3h -> 50% projected at reset
+  const comfy = computeQuotaPace({
+    windowKind: '5h',
+    remainingFraction: 0.8,
+    resetAt: resetIn3h,
+    burnRatePctPerHour: 10,
+    nowMs: now,
+  });
+  assert.equal(comfy.remainingPct, 80);
+  assert.equal(comfy.projectedRemainingPct, 50);
+  assert.equal(comfy.projectedBurnPct, 30);
+  assert.equal(comfy.pace, 'comfortable');
+
+  // Tight: 50% remaining, burning 12%/h over 3h -> 14% projected (<= 25%)
+  const tight = computeQuotaPace({
+    windowKind: '5h',
+    remainingFraction: 0.5,
+    resetAt: resetIn3h,
+    burnRatePctPerHour: 12,
+    nowMs: now,
+  });
+  assert.equal(tight.projectedRemainingPct, 14);
+  assert.equal(tight.pace, 'tight');
+
+  // Runs out early: 40% remaining, burning 20%/h over 3h -> 0% projected
+  const early = computeQuotaPace({
+    windowKind: '5h',
+    remainingFraction: 0.4,
+    resetAt: resetIn3h,
+    burnRatePctPerHour: 20,
+    depletesBeforeReset: true,
+    nowMs: now,
+  });
+  assert.equal(early.projectedRemainingPct, 0);
+  assert.equal(early.projectedBurnPct, 40);
+  assert.equal(early.pace, 'runs_out_early');
+
+  // Depleted: 0% remaining
+  const depleted = computeQuotaPace({
+    windowKind: 'weekly',
+    remainingFraction: 0,
+    resetAt: resetIn3h,
+    nowMs: now,
+  });
+  assert.equal(depleted.pace, 'depleted');
+  assert.equal(depleted.projectedRemainingPct, 0);
+
+  // Elapsed-cycle average fallback when no live burn rate exists: 2h elapsed of 5h, 40% used => 20%/h => 0% at reset
+  const fallback = computeQuotaPace({
+    windowKind: '5h',
+    remainingFraction: 0.6,
+    resetAt: resetIn3h,
+    burnRatePctPerHour: null,
+    nowMs: now,
+  });
+  assert.equal(fallback.projectedRemainingPct, 0);
+  assert.equal(fallback.pace, 'runs_out_early');
+
+  // Verify quota.summary attaches projection directly
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-pace-'));
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+  try {
+    process.env.HAKIPRISM_AGY_ROOT = tmpRoot;
+    const summary = await handlePrismRoute(
+      'quota.summary',
+      {},
+      {
+        store,
+        quotaOverride: {
+          available: true,
+          source: 'mock',
+          fetchedAt: new Date(now).toISOString(),
+          groups: [
+            {
+              id: 'gemini',
+              name: 'Gemini',
+              windows: {
+                '5h': { available: true, remaining: 0.75, resetAt: new Date(Date.now() + 2 * 3_600_000).toISOString() },
+              },
+            },
+          ],
+        },
+      },
+    );
+    assert.equal(summary.available, true);
+    assert.ok(summary.groups[0].windows['5h'].projection);
+    assert.equal(summary.groups[0].windows['5h'].projection.remainingPct, 75);
+    assert.ok(['comfortable', 'tight', 'runs_out_early'].includes(summary.groups[0].windows['5h'].projection.pace));
+  } finally {
+    store.close();
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

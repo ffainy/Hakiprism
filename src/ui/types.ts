@@ -489,6 +489,14 @@ export interface QuotaWindowCalibration {
   depletesBeforeReset: boolean;
 }
 
+export interface QuotaWindowProjection {
+  remainingPct: number | null;
+  resetInMs: number | null;
+  projectedRemainingPct: number | null;
+  projectedBurnPct: number;
+  pace: 'comfortable' | 'tight' | 'runs_out_early' | 'depleted' | null;
+}
+
 export interface QuotaWindowInfo {
   available: boolean;
   reason?: string;
@@ -500,6 +508,7 @@ export interface QuotaWindowInfo {
   disabled?: boolean;
   description?: string;
   calibration?: QuotaWindowCalibration;
+  projection?: QuotaWindowProjection;
 }
 
 export interface QuotaGroupData {

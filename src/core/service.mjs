@@ -18,7 +18,7 @@ import {
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
 import { classifyModel, estimateCostUsd, quotaFamily } from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
-import { QuotaCalibrationEngine } from './quota.mjs';
+import { computeQuotaPace, QuotaCalibrationEngine } from './quota.mjs';
 import { classifyRates, summarizeRates } from './rate-quality.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
 import { classifyToolName, isCompactionStepType, localDateKey } from './transcript.mjs';
@@ -1528,10 +1528,19 @@ async function buildQuotaSummary(params = {}, { store = sharedIndexStore, quotaO
         recentUsdPerToken: recentRate,
         nowMs,
       });
+      const projection = computeQuotaPace({
+        windowKind: winKind,
+        remainingFraction: win.remaining,
+        resetAt: win.resetAt,
+        burnRatePctPerHour: cal?.burnRatePctPerHour ?? null,
+        depletesBeforeReset: Boolean(cal?.depletesBeforeReset),
+        nowMs,
+      });
       enrichedWindows[winKind] = {
         ...win,
         observedTokens: obsTokens,
         calibration: cal,
+        projection,
       };
     }
 
@@ -1554,41 +1563,27 @@ function projectQuotaWindow(winKind, win, nowMs) {
   if (!win || !win.available || typeof win.remaining !== 'number' || !Number.isFinite(win.remaining)) {
     return { available: false };
   }
-  const remainingPct = Math.round(Math.max(0, Math.min(1, win.remaining)) * 1000) / 10;
-  const resetMs = win.resetAt ? Date.parse(win.resetAt) : NaN;
-  const resetInMs = Number.isFinite(resetMs) ? Math.max(0, resetMs - nowMs) : null;
   const cal = win.calibration || null;
   const burnRate =
     typeof cal?.burnRatePctPerHour === 'number' && Number.isFinite(cal.burnRatePctPerHour) && cal.burnRatePctPerHour > 0
       ? cal.burnRatePctPerHour
       : null;
-
-  let projectedRemainingPct = null;
-  if (resetInMs !== null && resetInMs > 0) {
-    const remHours = resetInMs / 3_600_000;
-    if (burnRate !== null) {
-      projectedRemainingPct = Math.max(0, Math.round((remainingPct - burnRate * remHours) * 10) / 10);
-    } else {
-      const windowMs = winKind === '5h' ? 5 * 3_600_000 : 7 * 86_400_000;
-      const elapsedMs = windowMs - resetInMs;
-      const usedPct = 100 - remainingPct;
-      if (elapsedMs >= windowMs * 0.08 && usedPct >= 3) {
-        const avgBurnPerHr = usedPct / (elapsedMs / 3_600_000);
-        projectedRemainingPct = Math.max(0, Math.round((remainingPct - avgBurnPerHr * remHours) * 10) / 10);
-      }
-    }
-  }
-
-  const projectedBurnPct =
-    projectedRemainingPct !== null
-      ? Math.max(0, Math.round((remainingPct - projectedRemainingPct) * 10) / 10)
-      : 0;
+  const proj =
+    win.projection ||
+    computeQuotaPace({
+      windowKind: winKind,
+      remainingFraction: win.remaining,
+      resetAt: win.resetAt,
+      burnRatePctPerHour: burnRate,
+      depletesBeforeReset: Boolean(cal?.depletesBeforeReset),
+      nowMs,
+    });
 
   return {
     available: true,
-    remainingPct,
+    remainingPct: proj.remainingPct,
     resetAt: win.resetAt || null,
-    resetInMs,
+    resetInMs: proj.resetInMs,
     observedTokens: typeof win.observedTokens === 'number' ? win.observedTokens : 0,
     calibrated: Boolean(cal?.calibrated),
     estimatedFullTokens: cal?.estimatedFullTokens ?? null,
@@ -1596,8 +1591,9 @@ function projectQuotaWindow(winKind, win, nowMs) {
     burnRatePctPerHour: burnRate,
     etaDepletionMs: cal?.etaDepletionMs ?? null,
     depletesBeforeReset: Boolean(cal?.depletesBeforeReset),
-    projectedRemainingPct,
-    projectedBurnPct,
+    projectedRemainingPct: proj.projectedRemainingPct,
+    projectedBurnPct: proj.projectedBurnPct,
+    pace: proj.pace,
   };
 }
 

@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "hakiprism",
   "displayName": "Hakiprism",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Native, zero-CDP context prism and diagnostics for Antigravity: inspect token usage, prompt anatomy, timelines, file/command activity, and multi-agent fleets.",
   "logo": "assets/logo.svg",
   "author": {

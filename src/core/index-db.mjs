@@ -36,6 +36,7 @@ export class HakiprismIndexStore {
     mkdirSync(dirname(targetPath), { recursive: true });
     const db = new DatabaseSync(targetPath);
     db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA cache_size = -2048;
@@ -54,23 +55,39 @@ export class HakiprismIndexStore {
       );
     `);
 
+    // Upgrade legacy schema_version in-place inside BEGIN IMMEDIATE to prevent Windows EBUSY
+    // and serialize concurrent Sidecar + MCP App openers without unlinking the DB file.
     const verRow = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
     if (!verRow || Number(verRow.value) !== INDEX_SCHEMA_VERSION) {
-      db.exec('DROP TABLE IF EXISTS session_index;');
-      db.exec(`
-        CREATE TABLE session_index (
-          conversation_id TEXT PRIMARY KEY,
-          mtime_ms INTEGER NOT NULL,
-          size_bytes INTEGER NOT NULL,
-          indexed_at INTEGER NOT NULL,
-          last_byte_offset INTEGER NOT NULL DEFAULT 0,
-          anchors_json TEXT,
-          summary_json TEXT NOT NULL
-        );
-      `);
-      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
-        String(INDEX_SCHEMA_VERSION),
-      );
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
+        if (!current || Number(current.value) !== INDEX_SCHEMA_VERSION) {
+          db.exec('DROP TABLE IF EXISTS session_index;');
+          db.exec(`
+            CREATE TABLE session_index (
+              conversation_id TEXT PRIMARY KEY,
+              mtime_ms INTEGER NOT NULL,
+              size_bytes INTEGER NOT NULL,
+              indexed_at INTEGER NOT NULL,
+              last_byte_offset INTEGER NOT NULL DEFAULT 0,
+              anchors_json TEXT,
+              summary_json TEXT NOT NULL
+            );
+          `);
+          db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
+            String(INDEX_SCHEMA_VERSION),
+          );
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore rollback errors
+        }
+        throw err;
+      }
     }
 
     this.#db = db;

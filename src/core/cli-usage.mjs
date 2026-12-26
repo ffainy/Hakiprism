@@ -64,6 +64,7 @@ async function resolveSafeCliTranscript(rootReal, sessionName) {
 function ensureCliTable(db) {
   if (!db) return;
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS cli_session_index (
       conversation_id TEXT PRIMARY KEY,
       mtime_ms INTEGER NOT NULL,
@@ -76,10 +77,24 @@ function ensureCliTable(db) {
   `);
   const verRow = db.prepare("SELECT value FROM meta WHERE key = 'cli_schema_version'").get();
   if (!verRow || Number(verRow.value) !== CLI_SCHEMA_VERSION) {
-    db.exec('DELETE FROM cli_session_index;');
-    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('cli_schema_version', ?)").run(
-      String(CLI_SCHEMA_VERSION),
-    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = db.prepare("SELECT value FROM meta WHERE key = 'cli_schema_version'").get();
+      if (!current || Number(current.value) !== CLI_SCHEMA_VERSION) {
+        db.exec('DELETE FROM cli_session_index;');
+        db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('cli_schema_version', ?)").run(
+          String(CLI_SCHEMA_VERSION),
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback errors
+      }
+      throw err;
+    }
   }
 }
 

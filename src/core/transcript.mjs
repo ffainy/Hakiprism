@@ -504,9 +504,10 @@ async function verifyAnchors(fh, fileSize, startOffset, expected) {
 
 /**
  * Async chunked (64 KiB) streaming transcript summarizer with SHA-256 head/tail
- * anchors and incremental byte-offset continuation. Yields to the event loop
- * between chunks and automatically falls back to a full rescan on truncation,
- * rewrite, or step_index rewind.
+ * anchors and incremental byte-offset continuation. Uses time-gated event-loop
+ * yielding (>= 25ms CPU slices) to avoid Windows 15.6ms timer stalls while
+ * staying responsive, and falls back to a full rescan on truncation, rewrite,
+ * or step_index rewind.
  */
 export async function streamSummarizeTranscriptFile(
   filePath,
@@ -515,6 +516,7 @@ export async function streamSummarizeTranscriptFile(
     expectedAnchors = null,
     baseRollup = null,
     chunkBytes = 64 * 1024,
+    yieldSliceMs = 25,
   } = {},
 ) {
   if (!filePath || !existsSync(filePath)) return null;
@@ -537,6 +539,9 @@ export async function streamSummarizeTranscriptFile(
       readPos = startOffset;
     }
 
+    const sliceBudget = typeof yieldSliceMs === 'number' && yieldSliceMs >= 0 ? yieldSliceMs : 25;
+    let yieldCount = 0;
+
     const runPass = async (fromOffset, isInc) => {
       const buf = Buffer.allocUnsafe(chunkBytes);
       const decoder = new StringDecoder('utf8');
@@ -546,6 +551,7 @@ export async function streamSummarizeTranscriptFile(
       const rows = [];
       let sawRewind = false;
       const prevMaxIdx = isInc && Number.isInteger(baseRollup?.maxStepIndex) ? baseRollup.maxStepIndex : -1;
+      let sliceStart = performance.now();
 
       while (pos < fileSize) {
         const toRead = Math.min(chunkBytes, fileSize - pos);
@@ -587,8 +593,10 @@ export async function streamSummarizeTranscriptFile(
         }
 
         pos += bytesRead;
-        if (pos < fileSize) {
+        if (pos < fileSize && performance.now() - sliceStart >= sliceBudget) {
           await yieldEventLoop();
+          yieldCount += 1;
+          sliceStart = performance.now();
         }
       }
 
@@ -640,6 +648,7 @@ export async function streamSummarizeTranscriptFile(
       byteOffset: pass.consumedEnd,
       anchors,
       incremental,
+      yieldCount,
     };
   } catch {
     return null;

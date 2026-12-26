@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { computeDelegatedTaskTotals, extractActivity } from '../src/core/activity.mjs';
@@ -1415,6 +1416,71 @@ test('post-compaction sync uses cached host state stream, handles scalar frames,
     store.close();
     if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
     else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('time-gated stream yields avoid per-chunk stalls and SQLite in-place migrations survive concurrent open handles', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-storage-'));
+  try {
+    // 1. Time-gated yield test: 32 KiB file with 1 KiB chunks -> 32 chunks
+    const tp = join(tmpRoot, 'transcript.jsonl');
+    const lines = [];
+    for (let i = 0; i < 160; i += 1) {
+      lines.push(
+        JSON.stringify({
+          step_index: i,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-26T02:00:00Z',
+          model: 'gemini-4-neon-high',
+          input_tokens: 100,
+          output_tokens: 20,
+          content: 'a'.repeat(120),
+        }),
+      );
+    }
+    writeFileSync(tp, lines.join('\n') + '\n', 'utf8');
+
+    const fast = await streamSummarizeTranscriptFile(tp, { chunkBytes: 1024, yieldSliceMs: 25 });
+    assert.equal(fast?.summary.plannerCalls, 160);
+    assert.ok(fast.yieldCount < 4, `25ms slice budget should avoid per-chunk yields (got ${fast.yieldCount})`);
+
+    const forcedYield = await streamSummarizeTranscriptFile(tp, { chunkBytes: 1024, yieldSliceMs: 0 });
+    assert.equal(forcedYield?.summary.plannerCalls, 160);
+    assert.ok(forcedYield.yieldCount >= 10, `0ms slice budget should yield between chunks (got ${forcedYield.yieldCount})`);
+
+    // 2. SQLite in-place BEGIN IMMEDIATE migration while a concurrent handle stays open on the same DB file
+    const dbPath = join(tmpRoot, 'shared-index.db');
+    const legacyDb = new DatabaseSync(dbPath);
+    legacyDb.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta (key, value) VALUES ('schema_version', '2');
+      CREATE TABLE session_index (conversation_id TEXT PRIMARY KEY, mtime_ms INTEGER, size_bytes INTEGER, summary_json TEXT);
+      INSERT INTO session_index VALUES ('old-conv', 1, 1, '{}');
+      CREATE TABLE quota_calibration (scope_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO quota_calibration VALUES ('gemini:weekly', '{"priorBaseFullUsd":42}', 12345);
+    `);
+
+    // Keep legacyDb open (simulating concurrent Sidecar/MCP App handle on Windows) while HakiprismIndexStore upgrades in-place
+    const store = new HakiprismIndexStore(dbPath);
+    try {
+      const db = store.getDatabase();
+      const ver = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
+      assert.equal(Number(ver?.value), 4);
+      // Old session_index rows cleared by schema upgrade, but sibling quota_calibration table preserved intact!
+      const oldIdx = db.prepare('SELECT COUNT(*) AS c FROM session_index').get();
+      assert.equal(Number(oldIdx?.c), 0);
+      const keptQuota = db
+        .prepare("SELECT state_json FROM quota_calibration WHERE scope_key = 'gemini:weekly'")
+        .get();
+      assert.equal(keptQuota?.state_json, '{"priorBaseFullUsd":42}');
+    } finally {
+      store.close();
+      legacyDb.close();
+    }
+  } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

@@ -11,7 +11,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { getAgyPaths } from './paths.mjs';
 import { streamSummarizeTranscriptFile } from './transcript.mjs';
 
-const CLI_SCHEMA_VERSION = 1;
+const CLI_SCHEMA_VERSION = 2;
 const MAX_CLI_SESSIONS = 4096;
 const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 

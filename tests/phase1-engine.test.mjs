@@ -8,7 +8,7 @@ import test from 'node:test';
 
 import { computeDelegatedTaskTotals, extractActivity } from '../src/core/activity.mjs';
 import { syncCliUsageIndex } from '../src/core/cli-usage.mjs';
-import { HakiprismIndexStore } from '../src/core/index-db.mjs';
+import { HakiprismIndexStore, INDEX_SCHEMA_VERSION } from '../src/core/index-db.mjs';
 import {
   callLsRpc,
   fetchGeneratorMetadata,
@@ -40,6 +40,8 @@ import { listConversationSummaries, normalizeWorkspaceUri } from '../src/core/su
 import {
   extractShellProgram,
   extractSkillFromReadPath,
+  localDateKey,
+  localQuarterSlot,
   parseConversationTranscript,
   streamSummarizeTranscriptFile,
   summarizeTranscriptFile,
@@ -1470,7 +1472,7 @@ test('time-gated stream yields avoid per-chunk stalls and SQLite in-place migrat
     try {
       const db = store.getDatabase();
       const ver = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
-      assert.equal(Number(ver?.value), 4);
+      assert.equal(Number(ver?.value), INDEX_SCHEMA_VERSION);
       // Old session_index rows cleared by schema upgrade, but sibling quota_calibration table preserved intact!
       const oldIdx = db.prepare('SELECT COUNT(*) AS c FROM session_index').get();
       assert.equal(Number(oldIdx?.c), 0);
@@ -1584,6 +1586,98 @@ test('computeQuotaPace classifies comfortable, tight, runs_out_early, depleted a
     store.close();
     if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
     else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('15m punch card bucketing persists across incremental appends and aggregates cleanly in overview', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'hakiprism-punch-'));
+  const prevRoot = process.env.HAKIPRISM_AGY_ROOT;
+  const prevCliRoot = process.env.HAKIPRISM_AGY_CLI_ROOT;
+  const store = new HakiprismIndexStore(join(tmpRoot, 'index.db'));
+  try {
+    const cid = 'punch-conv-01';
+    const logsDir = join(tmpRoot, 'brain', cid, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    const tp = join(logsDir, 'transcript.jsonl');
+
+    const t1 = '2026-12-23T06:20:00Z';
+    const t2 = '2026-12-23T06:25:00Z'; // same 15m slot as t1
+    const t3 = '2026-12-24T09:45:00Z'; // different day & slot
+
+    const initialLines = [
+      {
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: t1,
+        model: 'gemini-4-neon-high',
+        input_tokens: 1000,
+        cache_read_tokens: 4000,
+        output_tokens: 500,
+      },
+    ];
+    writeFileSync(tp, initialLines.map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf8');
+
+    const pass1 = await streamSummarizeTranscriptFile(tp);
+    const day1 = localDateKey(t1);
+    const slot1 = localQuarterSlot(t1);
+    assert.deepEqual(pass1?.summary.dailyBuckets[day1].punch[slot1], [5500, 1]);
+
+    // Append second call in same slot + third call on next day -> verify incremental merge preserves punch buckets
+    const extra = [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: t2,
+        model: 'gemini-4-neon-high',
+        input_tokens: 2000,
+        cache_read_tokens: 6000,
+        output_tokens: 1000,
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        created_at: t3,
+        model: 'gemini-4-neon-high',
+        input_tokens: 500,
+        cache_read_tokens: 1500,
+        output_tokens: 200,
+      },
+    ];
+    writeFileSync(
+      tp,
+      [...initialLines, ...extra].map((o) => JSON.stringify(o)).join('\n') + '\n',
+      'utf8',
+    );
+
+    const pass2 = await streamSummarizeTranscriptFile(tp, {
+      startOffset: pass1.byteOffset,
+      expectedAnchors: pass1.anchors,
+      baseRollup: pass1.summary,
+    });
+    assert.equal(pass2?.incremental, true);
+    assert.deepEqual(pass2?.summary.dailyBuckets[day1].punch[slot1], [14500, 2]);
+
+    process.env.HAKIPRISM_AGY_ROOT = tmpRoot;
+    process.env.HAKIPRISM_AGY_CLI_ROOT = join(tmpRoot, 'cli-empty');
+    const overview = await handlePrismRoute('overview', { range: 'all' }, { store });
+    assert.ok(overview.punchCard);
+    assert.equal(overview.punchCard.totalActiveSlots, 2);
+    assert.equal(overview.punchCard.maxTokens, 14500);
+    assert.equal(overview.punchCard.peak.slot, slot1);
+    assert.equal(overview.punchCard.peak.calls, 2);
+
+    // Date filter narrows punchCard strictly to day 2
+    const day2 = localDateKey(t3);
+    const filtered = await handlePrismRoute('overview', { range: 'all', date: day2 }, { store });
+    assert.equal(filtered.punchCard.totalActiveSlots, 1);
+    assert.equal(filtered.punchCard.maxTokens, 2200);
+  } finally {
+    store.close();
+    if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;
+    else process.env.HAKIPRISM_AGY_ROOT = prevRoot;
+    if (prevCliRoot === undefined) delete process.env.HAKIPRISM_AGY_CLI_ROOT;
+    else process.env.HAKIPRISM_AGY_CLI_ROOT = prevCliRoot;
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

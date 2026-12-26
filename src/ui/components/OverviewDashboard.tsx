@@ -12,6 +12,25 @@ interface OverviewDashboardProps {
 type RangeKey = 'today' | '7d' | '30d' | 'all';
 type SortKey = 'recent' | 'tokens' | 'peak';
 type SourceKey = 'all' | 'desktop' | 'cli';
+type DailyChartMode = 'stacked' | 'iceberg';
+
+const DAILY_CHART_MODE_KEY = 'hakiprism.dailyChartMode';
+
+function loadDailyChartMode(): DailyChartMode {
+  try {
+    return window.localStorage.getItem(DAILY_CHART_MODE_KEY) === 'iceberg' ? 'iceberg' : 'stacked';
+  } catch {
+    return 'stacked';
+  }
+}
+
+function fmtSlotRange(slot: number): string {
+  const startMin = slot * 15;
+  const endMin = startMin + 15;
+  const fmt = (m: number) =>
+    `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  return `${fmt(startMin)}–${fmt(endMin)}`;
+}
 
 function buildHeatmapCells(heatmap: OverviewData['heatmap'], weeks = 16) {
   const byDate = new Map(heatmap.map((h) => [h.date, h]));
@@ -69,6 +88,16 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
   const [queryInput, setQueryInput] = useState<string>('');
   const [appliedQuery, setAppliedQuery] = useState<string>('');
   const [sort, setSort] = useState<SortKey>('recent');
+  const [dailyChartMode, setDailyChartMode] = useState<DailyChartMode>(loadDailyChartMode);
+
+  const changeDailyChartMode = (next: DailyChartMode) => {
+    setDailyChartMode(next);
+    try {
+      window.localStorage.setItem(DAILY_CHART_MODE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [data, setData] = useState<OverviewData | null>(null);
   const [quota, setQuota] = useState<QuotaSummaryData | null>(null);
@@ -140,12 +169,44 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
     setAppliedQuery('');
   };
 
-  // Daily stacked bar chart geometry
+  // Daily chart geometry (Stacked & Iceberg)
   const daily = data?.dailySeries || [];
   const maxDayTok = Math.max(
     1000,
     ...daily.map((d) => d.inputTokens + d.cacheReadTokens + (d.cacheWriteTokens || 0) + d.outputTokens),
   );
+  const maxAboveTok = Math.max(
+    1000,
+    ...daily.map((d) => d.inputTokens + (d.cacheWriteTokens || 0) + d.outputTokens),
+  );
+  const maxBelowTok = Math.max(1000, ...daily.map((d) => d.cacheReadTokens));
+  const icebergWaterY = Math.round(
+    14 + Math.max(0.34, Math.min(0.64, maxAboveTok / (maxAboveTok + maxBelowTok))) * 116,
+  );
+  const icebergAboveH = Math.max(20, icebergWaterY - 14);
+  const icebergBelowH = Math.max(20, 130 - icebergWaterY);
+
+  // 15m Punch Card lookup map
+  const punchCard = data?.punchCard;
+  const punchSlotMap = useMemo(() => {
+    const map = new Map<string, { tokens: number; calls: number; level: number }>();
+    const maxTok = punchCard?.maxTokens || 0;
+    for (const item of punchCard?.slots || []) {
+      const ratio = maxTok > 0 ? item.tokens / maxTok : 0;
+      const level = ratio >= 0.72 ? 4 : ratio >= 0.42 ? 3 : ratio >= 0.16 ? 2 : 1;
+      map.set(`${item.dow}:${item.slot}`, { tokens: item.tokens, calls: item.calls, level });
+    }
+    return map;
+  }, [punchCard]);
+  const weekdayLabels = [
+    t('punch.dow.0'),
+    t('punch.dow.1'),
+    t('punch.dow.2'),
+    t('punch.dow.3'),
+    t('punch.dow.4'),
+    t('punch.dow.5'),
+    t('punch.dow.6'),
+  ];
 
   // Donut chart for token mix (Input / Cache Read / Cache Write / Output)
   const kpi = data?.kpi;
@@ -424,19 +485,122 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </div>
       )}
 
-      {/* Visual Trends Row: Daily Stacked Bars + Heatmap */}
+      {/* Visual Trends Row: Daily Stacked/Iceberg Bars + Heatmap */}
       <div class="hp-grid">
         <section class="hp-card">
-          <div class="hp-card-head">
+          <div class="hp-card-head hp-wrap">
             <h2>{t('daily.title', { days: daily.length })}</h2>
-            <div class="hp-legend">
-              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-user)' }} />{t('daily.legend.cache')}</span>
-              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-tools)' }} />{t('daily.legend.input')}</span>
-              <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-thinking)' }} />{t('daily.legend.output')}</span>
+            <div class="hp-toolbar-inline">
+              <div class="hp-seg-group">
+                <button
+                  type="button"
+                  class={`hp-seg-btn ${dailyChartMode === 'stacked' ? 'active' : ''}`}
+                  onClick={() => changeDailyChartMode('stacked')}
+                >
+                  {t('daily.mode.stacked')}
+                </button>
+                <button
+                  type="button"
+                  class={`hp-seg-btn ${dailyChartMode === 'iceberg' ? 'active' : ''}`}
+                  onClick={() => changeDailyChartMode('iceberg')}
+                >
+                  {t('daily.mode.iceberg')}
+                </button>
+              </div>
+              <div class="hp-legend">
+                <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-user)' }} />{t('daily.legend.cache')}</span>
+                <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-tools)' }} />{t('daily.legend.input')}</span>
+                <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-thinking)' }} />{t('daily.legend.output')}</span>
+              </div>
             </div>
           </div>
           {daily.length === 0 ? (
             <p class="hp-empty">{t('daily.empty')}</p>
+          ) : dailyChartMode === 'iceberg' ? (
+            <div class="hp-chart-wrap">
+              <svg viewBox="0 0 520 156" class="hp-svg-chart" role="img" aria-label={t('daily.icebergAria')}>
+                <line x1="44" y1="14" x2="510" y2="14" stroke="var(--hp-border)" stroke-dasharray="2 3" />
+                <text x="39" y="17.5" text-anchor="end" class="hp-axis-text">
+                  +{fmtTokens(maxAboveTok)}
+                </text>
+                <line x1="44" y1={icebergWaterY} x2="510" y2={icebergWaterY} stroke="var(--hp-fg-dim)" stroke-width="1" />
+                <text x="39" y={icebergWaterY + 3.5} text-anchor="end" class="hp-axis-text">
+                  0
+                </text>
+                <line x1="44" y1="130" x2="510" y2="130" stroke="var(--hp-border)" stroke-dasharray="2 3" />
+                <text x="39" y="133.5" text-anchor="end" class="hp-axis-text">
+                  -{fmtTokens(maxBelowTok)}
+                </text>
+                <text x="508" y="24" text-anchor="end" class="hp-axis-text">
+                  {t('daily.iceberg.above')}
+                </text>
+                <text x="508" y="126" text-anchor="end" class="hp-axis-text">
+                  {t('daily.iceberg.below')}
+                </text>
+                {daily.map((d, idx) => {
+                  const step = 464 / Math.max(1, daily.length);
+                  const bw = Math.max(4, Math.min(26, step * 0.72));
+                  const x = 46 + idx * step + (step - bw) / 2;
+                  const freshIn = d.inputTokens + (d.cacheWriteTokens || 0);
+                  const hIn = (freshIn / maxAboveTok) * icebergAboveH;
+                  const hOut = (d.outputTokens / maxAboveTok) * icebergAboveH;
+                  const hCache = (d.cacheReadTokens / maxBelowTok) * icebergBelowH;
+                  const yIn = icebergWaterY - hIn;
+                  const yOut = yIn - hOut;
+                  const isSel = filterDate === d.date;
+                  const showLabel =
+                    daily.length <= 10 || idx === 0 || idx === daily.length - 1 || idx % Math.ceil(daily.length / 6) === 0;
+
+                  return (
+                    <g
+                      key={d.date}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setFilterDate(isSel ? null : d.date)}
+                    >
+                      <title>
+                        {t('daily.tooltip', {
+                          date: d.date,
+                          total: fmtTokens(freshIn + d.cacheReadTokens + d.outputTokens),
+                          cache: fmtTokens(d.cacheReadTokens),
+                          input: fmtTokens(freshIn),
+                          output: fmtTokens(d.outputTokens),
+                        })}
+                      </title>
+                      {hIn > 0 && <rect x={x} y={yIn} width={bw} height={hIn} fill="var(--prism-tools)" opacity={isSel ? 1 : 0.88} />}
+                      {hOut > 0 && <rect x={x} y={yOut} width={bw} height={hOut} rx={1.5} fill="var(--prism-thinking)" opacity={isSel ? 1 : 0.92} />}
+                      {hCache > 0 && (
+                        <rect
+                          x={x}
+                          y={icebergWaterY + 1}
+                          width={bw}
+                          height={Math.max(1, hCache - 1)}
+                          rx={1.5}
+                          fill="var(--prism-user)"
+                          opacity={isSel ? 1 : 0.82}
+                        />
+                      )}
+                      {isSel && (
+                        <rect
+                          x={x - 1}
+                          y={yOut - 1}
+                          width={bw + 2}
+                          height={hOut + hIn + hCache + 2}
+                          fill="none"
+                          stroke="var(--hp-fg)"
+                          stroke-width="1.2"
+                          rx="2"
+                        />
+                      )}
+                      {showLabel && (
+                        <text x={x + bw / 2} y={146} text-anchor="middle" class="hp-axis-text">
+                          {d.date.slice(5)}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
           ) : (
             <div class="hp-chart-wrap">
               <svg viewBox="0 0 520 156" class="hp-svg-chart" role="img" aria-label={t('daily.aria')}>
@@ -455,8 +619,9 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   const step = 468 / Math.max(1, daily.length);
                   const bw = Math.max(4, Math.min(26, step * 0.72));
                   const x = 42 + idx * step + (step - bw) / 2;
+                  const freshIn = d.inputTokens + (d.cacheWriteTokens || 0);
                   const hCache = (d.cacheReadTokens / maxDayTok) * 116;
-                  const hIn = (d.inputTokens / maxDayTok) * 116;
+                  const hIn = (freshIn / maxDayTok) * 116;
                   const hOut = (d.outputTokens / maxDayTok) * 116;
                   const yCache = 130 - hCache;
                   const yIn = yCache - hIn;
@@ -474,9 +639,9 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                       <title>
                         {t('daily.tooltip', {
                           date: d.date,
-                          total: fmtTokens(d.inputTokens + d.cacheReadTokens + d.outputTokens),
+                          total: fmtTokens(freshIn + d.cacheReadTokens + d.outputTokens),
                           cache: fmtTokens(d.cacheReadTokens),
-                          input: fmtTokens(d.inputTokens),
+                          input: fmtTokens(freshIn),
                           output: fmtTokens(d.outputTokens),
                         })}
                       </title>
@@ -579,6 +744,97 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
           </div>
         </section>
       </div>
+
+      {/* 15-Minute Activity Punch Card (7 weekdays x 96 slots) */}
+      {punchCard && punchCard.slots.length > 0 && (
+        <section class="hp-card">
+          <div class="hp-card-head hp-wrap">
+            <h2>{t('punch.title')}</h2>
+            <div class="hp-toolbar-inline">
+              {punchCard.peak && (
+                <span class="hp-pill tone-ok">
+                  {t('punch.peak', {
+                    dow: weekdayLabels[punchCard.peak.dow] || '',
+                    time: fmtSlotRange(punchCard.peak.slot),
+                    tokens: fmtTokens(punchCard.peak.tokens),
+                  })}
+                </span>
+              )}
+              <div class="hp-punch-legend" aria-hidden="true">
+                <span class="hp-dim">{t('punch.less')}</span>
+                <span class="hp-punch-swatch lv-0" />
+                <span class="hp-punch-swatch lv-1" />
+                <span class="hp-punch-swatch lv-2" />
+                <span class="hp-punch-swatch lv-3" />
+                <span class="hp-punch-swatch lv-4" />
+                <span class="hp-dim">{t('punch.more')}</span>
+              </div>
+            </div>
+          </div>
+          <div class="hp-chart-wrap">
+            <svg viewBox="0 0 806 116" class="hp-svg-chart hp-punch-svg" role="img" aria-label={t('punch.aria')}>
+              {/* Hour vertical guides every 3 hours */}
+              {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((hr) => {
+                const x = 34 + hr * 4 * 8;
+                return (
+                  <g key={hr}>
+                    <line x1={x} y1={8} x2={x} y2={98} stroke="var(--hp-border)" stroke-dasharray="2 3" />
+                    <text x={x} y={110} text-anchor="middle" class="hp-axis-text">
+                      {String(hr).padStart(2, '0')}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* 7 weekday rows x 96 15-minute cells */}
+              {weekdayLabels.map((dowLabel, dow) => {
+                const y = 10 + dow * 12.5;
+                return (
+                  <g key={dow}>
+                    <text x="28" y={y + 8.2} text-anchor="end" class="hp-axis-text">
+                      {dowLabel}
+                    </text>
+                    <rect
+                      x="34"
+                      y={y}
+                      width={96 * 8}
+                      height="9.5"
+                      rx="2"
+                      fill="var(--hp-surface-elev)"
+                      opacity="0.55"
+                    />
+                    {Array.from({ length: 96 }, (_, slot) => {
+                      const hit = punchSlotMap.get(`${dow}:${slot}`);
+                      if (!hit) return null;
+                      const x = 34 + slot * 8 + 0.7;
+                      return (
+                        <rect
+                          key={slot}
+                          x={x}
+                          y={y + 0.5}
+                          width="6.6"
+                          height="8.5"
+                          rx="1.6"
+                          class={`hp-punch-cell lv-${hit.level}`}
+                        >
+                          <title>
+                            {t('punch.tooltip', {
+                              dow: dowLabel,
+                              time: fmtSlotRange(slot),
+                              tokens: fmtTokens(hit.tokens),
+                              calls: hit.calls,
+                            })}
+                          </title>
+                        </rect>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        </section>
+      )}
 
       {/* Three-Dimensional Cross-Filter Rankings */}
       <div class="hp-stats-grid">

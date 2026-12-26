@@ -164,6 +164,14 @@ function buildPingPayload(params, context, sqliteAvailable) {
   };
 }
 
+function weekdayMon0(dateKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ''));
+  if (!m) return -1;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return -1;
+  return (d.getDay() + 6) % 7; // 0=Mon .. 6=Sun
+}
+
 function getDateCutoff(range) {
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -230,6 +238,7 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
   // Build heatmap over last 16 weeks (112 days) regardless of narrow date filter so user can click any day
   const heatmapMap = new Map();
   const dailyMap = new Map();
+  const punchMap = new Map();
   const modelMap = new Map();
   const toolMap = new Map();
   const skillMap = new Map();
@@ -365,6 +374,24 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       dRec.turns += b.turns || 0;
       dRec.costUsd = Math.round((dRec.costUsd + (b.costUsd || 0)) * 10_000) / 10_000;
       dailyMap.set(day, dRec);
+
+      if (b.punch && typeof b.punch === 'object') {
+        const dow = weekdayMon0(day);
+        if (dow >= 0) {
+          for (const [rawSlot, pair] of Object.entries(b.punch)) {
+            const slot = Number(rawSlot);
+            if (!Number.isInteger(slot) || slot < 0 || slot > 95 || !Array.isArray(pair)) continue;
+            const tok = Number(pair[0] || 0);
+            const calls = Number(pair[1] || 0);
+            if (tok <= 0 && calls <= 0) continue;
+            const key = `${dow}:${slot}`;
+            const cur = punchMap.get(key) || { dow, slot, tokens: 0, calls: 0 };
+            cur.tokens += tok;
+            cur.calls += calls;
+            punchMap.set(key, cur);
+          }
+        }
+      }
     }
 
     // Fallback scaling only for legacy rollups lacking exact per-day model/tool/activeMs buckets
@@ -494,6 +521,16 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
   const totalPromptTokens = kpiInput + kpiCacheRead + kpiCacheWrite;
   const cacheHitRate = totalPromptTokens > 0 ? Math.round((kpiCacheRead / totalPromptTokens) * 1000) / 10 : null;
 
+  const punchSlots = [...punchMap.values()].sort((a, b) => a.dow - b.dow || a.slot - b.slot);
+  let punchMaxTokens = 0;
+  let punchPeak = null;
+  for (const s of punchSlots) {
+    if (s.tokens > punchMaxTokens) {
+      punchMaxTokens = s.tokens;
+      punchPeak = { dow: s.dow, slot: s.slot, tokens: s.tokens, calls: s.calls };
+    }
+  }
+
   return {
     range,
     filters: {
@@ -527,6 +564,12 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
     },
     dailySeries: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
     heatmap: [...heatmapMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    punchCard: {
+      slots: punchSlots,
+      maxTokens: punchMaxTokens,
+      totalActiveSlots: punchSlots.length,
+      peak: punchPeak,
+    },
     models: [...modelMap.values()].sort(
       (a, b) =>
         b.inputTokens + b.cacheReadTokens + (b.cacheWriteTokens || 0) + b.outputTokens -

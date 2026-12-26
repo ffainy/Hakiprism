@@ -455,6 +455,12 @@ export interface OverviewData {
     costUsd: number;
   }>;
   heatmap: Array<{ date: string; tokens: number; calls: number; turns: number }>;
+  punchCard?: {
+    slots: Array<{ dow: number; slot: number; tokens: number; calls: number }>;
+    maxTokens: number;
+    totalActiveSlots: number;
+    peak: { dow: number; slot: number; tokens: number; calls: number } | null;
+  };
   models: Array<{
     model: string;
     displayName: string;

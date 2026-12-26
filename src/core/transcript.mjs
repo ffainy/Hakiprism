@@ -53,6 +53,12 @@ export function localDateKey(isoOrMs) {
   return `${y}-${m}-${day}`;
 }
 
+export function localQuarterSlot(isoOrMs) {
+  const d = typeof isoOrMs === 'number' ? new Date(isoOrMs) : new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return -1;
+  return d.getHours() * 4 + Math.floor(d.getMinutes() / 15);
+}
+
 export function extractShellProgram(commandLine) {
   const raw = String(commandLine || '').trim();
   if (!raw) return null;
@@ -199,6 +205,7 @@ function createDailyBucket() {
     activeMs: 0,
     costUsd: 0,
     models: {},
+    punch: {},
   };
 }
 
@@ -388,6 +395,19 @@ function foldTranscriptRow(state, obj) {
       dm.cacheWriteTokens += cacheWriteTok;
       dm.outputTokens += outTok;
       dm.costUsd = Math.round((dm.costUsd + cost) * 10_000) / 10_000;
+
+      const slot = localQuarterSlot(ts);
+      if (slot >= 0) {
+        const punch = (b.punch ||= {});
+        const prev = punch[slot];
+        const callTok = inTok + cacheTok + cacheWriteTok + outTok;
+        if (Array.isArray(prev)) {
+          prev[0] += callTok;
+          prev[1] += 1;
+        } else {
+          punch[slot] = [callTok, 1];
+        }
+      }
     }
   } else if (isCompactionStepType(type)) {
     state.checkpointCount += 1;

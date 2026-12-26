@@ -1261,6 +1261,62 @@ body,
   }
 }
 
+.hp-punch-svg {
+  min-width: 560px;
+}
+
+.hp-punch-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+}
+
+.hp-punch-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+
+  &.lv-0 {
+    background: var(--hp-surface-elev);
+  }
+
+  &.lv-1 {
+    background: color-mix(in oklch, var(--hp-accent) 30%, var(--hp-surface-elev));
+  }
+
+  &.lv-2 {
+    background: color-mix(in oklch, var(--hp-accent) 54%, var(--hp-surface-elev));
+  }
+
+  &.lv-3 {
+    background: color-mix(in oklch, var(--hp-accent) 78%, var(--hp-surface-elev));
+  }
+
+  &.lv-4 {
+    background: var(--hp-accent);
+  }
+}
+
+.hp-punch-cell {
+  &.lv-1 {
+    fill: color-mix(in oklch, var(--hp-accent) 32%, var(--hp-surface-elev));
+  }
+
+  &.lv-2 {
+    fill: color-mix(in oklch, var(--hp-accent) 56%, var(--hp-surface-elev));
+  }
+
+  &.lv-3 {
+    fill: color-mix(in oklch, var(--hp-accent) 78%, var(--hp-surface-elev));
+  }
+
+  &.lv-4 {
+    fill: var(--hp-accent);
+  }
+}
+
 .hp-mix-row {
   display: flex;
   align-items: center;

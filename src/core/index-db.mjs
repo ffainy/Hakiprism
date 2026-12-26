@@ -17,7 +17,7 @@ import {
   summarizeTranscriptFile,
 } from './transcript.mjs';
 
-const INDEX_SCHEMA_VERSION = 4;
+export const INDEX_SCHEMA_VERSION = 5;
 const LRU_MAX_ENTRIES = 3;
 const LRU_IDLE_MS = 5 * 60_000;
 

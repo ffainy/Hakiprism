@@ -333,8 +333,10 @@ test('cacheWriteTokens accounting, model-switch maxContextTokens, and aborted-ta
     assert.equal(detail.contextStats.currentContextTokens, 100_000);
     assert.equal(detail.contextStats.pressurePct, 50);
     // Cache hit rate = (30k + 60k) / (10k + 30k + 20k + 60k + 20k) = 90k / 140k = 64.3%
+    // Latest request (step 2) cache hit rate = 60k / (20k + 60k + 20k) = 60%
     assert.equal(detail.tokenStats.cacheWriteTokens, 20_000);
     assert.equal(detail.tokenStats.cacheHitRate, 64.3);
+    assert.equal(detail.tokenStats.latestCacheHitRate, 60);
   } finally {
     store.close();
     if (prevRoot === undefined) delete process.env.HAKIPRISM_AGY_ROOT;

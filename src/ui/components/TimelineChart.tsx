@@ -1,8 +1,11 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { BAND_META, fmtMs, fmtSignedTokens, fmtTokens } from '../format';
 import { useI18n } from '../i18n';
 import { localizeCoreText } from '../i18n/core-text';
 import type { TimelinePoint } from '../types';
+
+const DEFAULT_WINDOW_SIZE = 64;
+const MIN_ZOOM_SPAN = 8;
 
 type Granularity = 'step' | 'turn';
 type ValueMode = 'total' | 'delta';
@@ -51,14 +54,47 @@ export function TimelineChart({
   const [granularity, setGranularity] = useState<Granularity>('step');
   const [valueMode, setValueMode] = useState<ValueMode>('total');
   const [overlay, setOverlay] = useState<OverlayMetric>('cache');
-  const [compactArea, setCompactArea] = useState<boolean>(timeline.length > 60);
+  const [compactArea, setCompactArea] = useState<boolean>(timeline.length > DEFAULT_WINDOW_SIZE);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const [zoomRange, setZoomRange] = useState<[number, number] | null>(null);
+  const [zoomRange, setZoomRange] = useState<[number, number] | null>(() =>
+    timeline.length > DEFAULT_WINDOW_SIZE
+      ? [timeline.length - DEFAULT_WINDOW_SIZE, timeline.length - 1]
+      : null,
+  );
+  const [dragging, setDragging] = useState<boolean>(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startRange: [number, number];
+    plotPxWidth: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+  const prevLenRef = useRef<number>(timeline.length);
 
   const series = useMemo(
     () => (granularity === 'turn' ? aggregateByTurn(timeline) : timeline),
     [timeline, granularity],
   );
+
+  // Keep default window synced when switching conversations or granularity
+  useEffect(() => {
+    const prevLen = prevLenRef.current;
+    prevLenRef.current = series.length;
+    if (series.length <= DEFAULT_WINDOW_SIZE) {
+      setZoomRange(null);
+    } else if (Math.abs(series.length - prevLen) > 10) {
+      setZoomRange([series.length - DEFAULT_WINDOW_SIZE, series.length - 1]);
+    } else {
+      setZoomRange((prev) => {
+        if (!prev) return null;
+        const [s, e] = prev;
+        const clampedEnd = Math.min(series.length - 1, Math.max(MIN_ZOOM_SPAN - 1, e));
+        const clampedStart = Math.max(0, Math.min(s, clampedEnd - MIN_ZOOM_SPAN + 1));
+        return [clampedStart, clampedEnd];
+      });
+    }
+  }, [series.length, granularity]);
 
   const visibleSeries = useMemo(() => {
     if (!zoomRange) return series;
@@ -140,12 +176,118 @@ export function TimelineChart({
           .join(' ')
       : '';
 
-  const zoomWindow = () => {
-    if (series.length <= 20) return;
+  const toggleWindowPreset = () => {
+    if (series.length <= MIN_ZOOM_SPAN) return;
     if (zoomRange) {
       setZoomRange(null);
     } else {
-      setZoomRange([Math.max(0, series.length - 25), series.length - 1]);
+      const span = Math.min(DEFAULT_WINDOW_SIZE, series.length);
+      setZoomRange([Math.max(0, series.length - span), series.length - 1]);
+    }
+  };
+
+  const applyClampedRange = (start: number, end: number) => {
+    const maxIdx = series.length - 1;
+    let s = Math.round(start);
+    let e = Math.round(end);
+    const span = Math.max(MIN_ZOOM_SPAN, Math.min(series.length, e - s + 1));
+    if (span >= series.length) {
+      setZoomRange(null);
+      return;
+    }
+    if (s < 0) {
+      s = 0;
+      e = span - 1;
+    }
+    if (e > maxIdx) {
+      e = maxIdx;
+      s = Math.max(0, e - span + 1);
+    }
+    setZoomRange([s, e]);
+  };
+
+  const handleWheel = (e: WheelEvent) => {
+    if (series.length <= MIN_ZOOM_SPAN) return;
+    const svg = e.currentTarget as SVGSVGElement | null;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    const plotLeftPx = rect.left + (padL / W) * rect.width;
+    const plotPxWidth = (plotW / W) * rect.width;
+    const curStart = zoomRange ? zoomRange[0] : 0;
+    const curEnd = zoomRange ? zoomRange[1] : series.length - 1;
+    const curSpan = curEnd - curStart + 1;
+
+    // Horizontal trackpad pan or Shift+wheel pan
+    const horizontalPan = Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey;
+    if (horizontalPan) {
+      if (!zoomRange) return;
+      e.preventDefault();
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const shift = Math.round((delta / Math.max(80, plotPxWidth)) * curSpan * 1.4);
+      if (shift !== 0) applyClampedRange(curStart + shift, curEnd + shift);
+      return;
+    }
+
+    // Do not trap vertical page scroll when already fully zoomed out and scrolling down
+    if (!zoomRange && e.deltaY > 0) return;
+    e.preventDefault();
+
+    const anchorRatio = Math.max(0, Math.min(1, (e.clientX - plotLeftPx) / Math.max(1, plotPxWidth)));
+    const anchorIdx = curStart + anchorRatio * (curSpan - 1);
+    const factor = e.deltaY > 0 ? 1.25 : 1 / 1.25;
+    const nextSpan = Math.max(MIN_ZOOM_SPAN, Math.min(series.length, Math.round(curSpan * factor)));
+    if (nextSpan === curSpan && !(e.deltaY < 0 && curSpan > MIN_ZOOM_SPAN)) return;
+    const finalSpan = nextSpan === curSpan ? Math.max(MIN_ZOOM_SPAN, curSpan - 1) : nextSpan;
+    const nextStart = anchorIdx - anchorRatio * (finalSpan - 1);
+    applyClampedRange(nextStart, nextStart + finalSpan - 1);
+  };
+
+  const handlePointerDown = (e: PointerEvent) => {
+    if (!zoomRange || e.button !== 0) return;
+    const svg = e.currentTarget as SVGSVGElement | null;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startRange: [zoomRange[0], zoomRange[1]],
+      plotPxWidth: Math.max(40, (plotW / W) * rect.width),
+      moved: false,
+    };
+    suppressClickRef.current = false;
+    try {
+      svg.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture failures in synthetic environments
+    }
+    setDragging(true);
+  };
+
+  const handlePointerMove = (e: PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    if (Math.abs(dx) >= 4) {
+      drag.moved = true;
+      suppressClickRef.current = true;
+    }
+    if (!drag.moved) return;
+    const span = drag.startRange[1] - drag.startRange[0] + 1;
+    const shift = Math.round((-dx / drag.plotPxWidth) * span);
+    applyClampedRange(drag.startRange[0] + shift, drag.startRange[1] + shift);
+  };
+
+  const endDrag = (e: PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    try {
+      (e.currentTarget as SVGSVGElement | null)?.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
     }
   };
 
@@ -161,10 +303,10 @@ export function TimelineChart({
         </h2>
         <div class="hp-toolbar-inline">
           <div class="hp-seg-group">
-            <button type="button" class={`hp-seg-btn ${granularity === 'step' ? 'active' : ''}`} onClick={() => { setGranularity('step'); setZoomRange(null); }}>
+            <button type="button" class={`hp-seg-btn ${granularity === 'step' ? 'active' : ''}`} onClick={() => setGranularity('step')}>
               {t('timeline.step')}
             </button>
-            <button type="button" class={`hp-seg-btn ${granularity === 'turn' ? 'active' : ''}`} onClick={() => { setGranularity('turn'); setZoomRange(null); }}>
+            <button type="button" class={`hp-seg-btn ${granularity === 'turn' ? 'active' : ''}`} onClick={() => setGranularity('turn')}>
               {t('timeline.turn')}
             </button>
           </div>
@@ -197,20 +339,34 @@ export function TimelineChart({
               {compactArea ? t('timeline.bars') : t('timeline.area')}
             </button>
           )}
-          {series.length > 20 && (
+          {series.length > MIN_ZOOM_SPAN && (
             <button
               type="button"
               class={`hp-mini-pill ${zoomRange ? 'accent' : ''}`}
-              onClick={zoomWindow}
+              onClick={toggleWindowPreset}
+              title={t('timeline.zoomHint')}
             >
-              {zoomRange ? t('timeline.resetZoom') : t('timeline.last25')}
+              {zoomRange
+                ? t('timeline.resetZoom', { total: series.length })
+                : t('timeline.last64')}
             </button>
           )}
         </div>
       </div>
 
       <div class="hp-chart-wrap">
-        <svg viewBox={`0 0 ${W} ${H}`} class="hp-svg-chart" role="img" aria-label={t('timeline.chartAria')}>
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          class={`hp-svg-chart ${zoomRange ? 'hp-pannable' : ''} ${dragging ? 'hp-dragging' : ''}`}
+          role="img"
+          aria-label={t('timeline.chartAria')}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onDblClick={toggleWindowPreset}
+        >
           {/* Horizontal grid lines */}
           {[0, 0.25, 0.5, 0.75, 1].map((f) => {
             const val = minVal + spanY * f;
@@ -360,7 +516,13 @@ export function TimelineChart({
                   style={{ cursor: 'pointer' }}
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
-                  onClick={() => onSelectStep(p.stepIndex)}
+                  onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
+                    onSelectStep(p.stepIndex);
+                  }}
                 />
               </g>
             );

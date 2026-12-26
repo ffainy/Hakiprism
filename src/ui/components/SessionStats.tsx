@@ -20,14 +20,60 @@ const HOST_GROUP_STYLE: Record<string, { labelKey: TranslationKey; color: string
   other: { labelKey: 'hostGroup.other', color: 'var(--prism-tool-io)' },
 };
 
+const CACHE_RATE_MODE_KEY = 'hakiprism.cacheRateMode';
+
+function loadCacheRateMode(): 'session' | 'latest' {
+  try {
+    return window.localStorage.getItem(CACHE_RATE_MODE_KEY) === 'latest' ? 'latest' : 'session';
+  } catch {
+    return 'session';
+  }
+}
+
 export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
   const { t } = useI18n();
   const [fillMode, setFillMode] = useState<'window' | 'relative'>('window');
+  const [cacheRateMode, setCacheRateMode] = useState<'session' | 'latest'>(loadCacheRateMode);
   const ctx = data.contextStats;
   const tok = data.tokenStats;
   const time = data.timingStats;
   const win = data.currentWindow;
   if (!ctx || !tok || !time || !win) return null;
+
+  const toggleCacheRateMode = () => {
+    const next = cacheRateMode === 'session' ? 'latest' : 'session';
+    setCacheRateMode(next);
+    try {
+      window.localStorage.setItem(CACHE_RATE_MODE_KEY, next);
+    } catch {
+      // ignore storage errors in sandboxed iframes
+    }
+  };
+
+  const timeline = data.timeline || [];
+  const recentCachePts = timeline
+    .filter((pt) => typeof pt.cacheHitRate === 'number' && Number.isFinite(pt.cacheHitRate))
+    .slice(-24)
+    .map((pt) => pt.cacheHitRate as number);
+  const recentSpeedPts = timeline
+    .filter((pt) => pt.rateStatus === 'ok' && pt.tps > 0)
+    .slice(-24)
+    .map((pt) => pt.tps);
+
+  const activeCacheRate =
+    cacheRateMode === 'latest' && tok.latestCacheHitRate !== undefined
+      ? tok.latestCacheHitRate
+      : tok.cacheHitRate;
+  const cacheTag =
+    cacheRateMode === 'latest' ? t('stats.token.cacheLatestTag') : t('stats.token.cacheSessionTag');
+  const cacheTone =
+    activeCacheRate === null
+      ? ''
+      : activeCacheRate >= 60
+        ? 'tone-ok'
+        : activeCacheRate >= 25
+          ? 'tone-warn'
+          : 'tone-err';
 
   const thinkRatio =
     tok.outputTokens > 0 ? Math.round((tok.thinkingOutputTokens / tok.outputTokens) * 100) : 0;
@@ -115,14 +161,25 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         </section>
 
         {/* 2. Token Stats */}
-        <section class="hp-card">
+        <section class="hp-card hp-stat-card">
           <div class="hp-card-head">
             <h2>{t('stats.token.title')}</h2>
-            <span class="hp-pill tone-ok">
-              {tok.cacheHitRate !== null
-                ? t('sessions.cachePct', { pct: tok.cacheHitRate })
+            <button
+              type="button"
+              class={`hp-pill hp-pill-btn ${cacheTone}`}
+              onClick={toggleCacheRateMode}
+              title={t('stats.token.cacheToggleTooltip', {
+                session: tok.cacheHitRate !== null ? `${tok.cacheHitRate}%` : '—',
+                latest:
+                  tok.latestCacheHitRate !== null && tok.latestCacheHitRate !== undefined
+                    ? `${tok.latestCacheHitRate}%`
+                    : '—',
+              })}
+            >
+              {activeCacheRate !== null
+                ? `${t('sessions.cachePct', { pct: activeCacheRate })} · ${cacheTag}`
                 : t('sessions.cacheNa')}
-            </span>
+            </button>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtTokens(tok.totalTokens)}</span>
@@ -169,6 +226,30 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               </div>
             )}
           </dl>
+          {recentCachePts.length >= 2 && (
+            <div class="hp-elastic-chart" aria-hidden="true">
+              <div class="hp-elastic-head">
+                <span>{t('stats.token.cacheTrendLabel')}</span>
+                <span class="hp-mono">{recentCachePts[recentCachePts.length - 1]}%</span>
+              </div>
+              <svg viewBox="0 0 180 34" class="hp-elastic-svg">
+                <polyline
+                  fill="none"
+                  stroke="var(--hp-ok)"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  points={recentCachePts
+                    .map((v, idx) => {
+                      const x = (idx / Math.max(1, recentCachePts.length - 1)) * 176 + 2;
+                      const y = 31 - (Math.max(0, Math.min(100, v)) / 100) * 27;
+                      return `${x.toFixed(1)},${y.toFixed(1)}`;
+                    })
+                    .join(' ')}
+                />
+              </svg>
+            </div>
+          )}
           <div
             class="hp-split-bar"
             title={t('stats.token.splitTitle', {
@@ -182,7 +263,7 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         </section>
 
         {/* 3. Timing Stats */}
-        <section class="hp-card">
+        <section class="hp-card hp-stat-card">
           <div class="hp-card-head">
             <h2>{t('stats.timing.title')}</h2>
             <span class="hp-pill">{data.lsEnriched ? t('stats.timing.lsExact') : t('stats.timing.transcript')}</span>
@@ -230,6 +311,40 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               <dd>{fmtMs(time.ttftTotalMs + time.streamingTotalMs)} / {fmtMs(time.toolTotalMs)} / {fmtMs(time.gapMs)}</dd>
             </div>
           </dl>
+          {recentSpeedPts.length >= 2 && (() => {
+            const maxTps = Math.max(1, ...recentSpeedPts);
+            const minTps = Math.min(...recentSpeedPts);
+            const span = Math.max(1, maxTps - minTps);
+            const pts = recentSpeedPts
+              .map((v, idx) => {
+                const x = (idx / Math.max(1, recentSpeedPts.length - 1)) * 176 + 2;
+                const y = 31 - ((v - minTps) / span) * 25 - 1;
+                return `${x.toFixed(1)},${y.toFixed(1)}`;
+              })
+              .join(' ');
+            return (
+              <div class="hp-elastic-chart" aria-hidden="true">
+                <div class="hp-elastic-head">
+                  <span>{t('stats.timing.speedTrendLabel')}</span>
+                  <span class="hp-mono">{Math.round(maxTps)} peak</span>
+                </div>
+                <svg viewBox="0 0 180 34" class="hp-elastic-svg">
+                  <polygon
+                    points={`2,32 ${pts} 178,32`}
+                    fill="color-mix(in oklch, var(--hp-accent) 20%, transparent)"
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="var(--hp-accent)"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    points={pts}
+                  />
+                </svg>
+              </div>
+            );
+          })()}
           <div
             class="hp-split-bar"
             title={t('stats.timing.splitTitle', {

@@ -1115,6 +1115,7 @@ async function buildSessionDetail(
       responseOutputTokens: totalResponseOut,
       totalTokens: totalInput + totalCacheRead + totalCacheWrite + totalOutput,
       cacheHitRate: overallCacheHitRate,
+      latestCacheHitRate: activeContextPoint?.cacheHitRate ?? null,
       cacheSavedTokens: totalCacheRead,
       costUsd: Math.round(totalCostUsd * 10_000) / 10_000,
     },
@@ -1733,6 +1734,7 @@ async function buildHudSnapshot(params = {}, context = {}) {
       inputTokens: detail.tokenStats.inputTokens,
       outputTokens: detail.tokenStats.outputTokens,
       cacheHitRate: detail.tokenStats.cacheHitRate,
+      latestCacheHitRate: detail.tokenStats.latestCacheHitRate ?? null,
       costUsd: detail.tokenStats.costUsd,
     };
 

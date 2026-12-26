@@ -89,6 +89,7 @@ export interface SessionDetailData {
     responseOutputTokens: number;
     totalTokens: number;
     cacheHitRate: number | null;
+    latestCacheHitRate?: number | null;
     cacheSavedTokens: number;
     costUsd: number;
   };

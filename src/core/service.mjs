@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildSessionFleet, computeDelegatedTaskTotals, extractActivity } from './activity.mjs';
+import { buildSessionAlerts } from './alerts.mjs';
 import { syncCliUsageIndex } from './cli-usage.mjs';
 import { sharedIndexStore } from './index-db.mjs';
 import {
@@ -630,6 +631,8 @@ async function buildSessionDetail(
     hostContextFetcher = null,
     nowMs = Date.now(),
     signal = null,
+    firstTokenWaitThresholdSec = 30,
+    toolWaitThresholdSec = 60,
   } = {},
 ) {
   const safeId = sanitizeConversationId(conversationId);
@@ -986,6 +989,14 @@ async function buildSessionDetail(
     }
   }
 
+  const alerts = buildSessionAlerts({
+    detail: { timeline, status: meta?.status || 'idle' },
+    steps: parsed.steps,
+    lsCalls: lsMeta?.calls || [],
+    nowMs,
+    thresholds: { firstTokenWaitThresholdSec, toolWaitThresholdSec },
+  });
+
   const latestPoint = timeline[timeline.length - 1] || null;
   const isRunning = meta?.status === 'running';
   // If a non-running conversation ends with an aborted/empty attempt without actual usage,
@@ -1218,6 +1229,7 @@ async function buildSessionDetail(
       toolSchemaTokens: promptAudit.toolSchemaTokens || 0,
       toolCount: promptAudit.toolCount || 0,
     },
+    alerts,
     timeline,
     milestones,
   };
@@ -2434,6 +2446,8 @@ async function buildHudSnapshot(params = {}, context = {}) {
           hostContextFetcher: context.hostContextFetcher || null,
           nowMs: typeof context.nowMs === 'number' ? context.nowMs : nowMs,
           signal: context.signal || null,
+          firstTokenWaitThresholdSec: context.firstTokenWaitThresholdSec ?? 30,
+          toolWaitThresholdSec: context.toolWaitThresholdSec ?? 60,
         }).catch(() => null)
       : Promise.resolve(null),
     params.includeTotals === false
@@ -2458,6 +2472,15 @@ async function buildHudSnapshot(params = {}, context = {}) {
     monthTokens: totals?.monthTokens ?? null,
   };
   let ctxWindow = null;
+  let compactAlerts = {
+    hasAlert: false,
+    errorKind: '',
+    retryCount: 0,
+    retryAfterSec: null,
+    waitActive: false,
+    waitKind: null,
+    waitSec: 0,
+  };
 
   if (detail && detail.found) {
     const timeline = Array.isArray(detail.timeline) ? detail.timeline : [];
@@ -2513,6 +2536,18 @@ async function buildHudSnapshot(params = {}, context = {}) {
       postCompaction: Boolean(detail.contextStats.postCompaction),
       approximate: detail.currentWindow.approximate,
     };
+
+    const firstErr = detail.alerts?.errors?.[0] || null;
+    const activeWait = detail.alerts?.wait?.active ? detail.alerts.wait : null;
+    compactAlerts = {
+      hasAlert: Boolean(detail.alerts?.hasAlert),
+      errorKind: firstErr?.kind || '',
+      retryCount: firstErr?.retryCount || 0,
+      retryAfterSec: firstErr?.retryAfterSec ?? null,
+      waitActive: Boolean(activeWait),
+      waitKind: activeWait?.kind || null,
+      waitSec: activeWait?.elapsedSec || 0,
+    };
   }
 
   const quotaGroups = Array.isArray(rawQuota?.groups)
@@ -2544,6 +2579,7 @@ async function buildHudSnapshot(params = {}, context = {}) {
     speed,
     tokens,
     context: ctxWindow,
+    alerts: compactAlerts,
     quota: {
       available: Boolean(rawQuota?.available && quotaGroups.length > 0),
       fetchedAt: rawQuota?.fetchedAt || new Date(nowMs).toISOString(),
@@ -2601,6 +2637,9 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         hostContextFetcher: context.hostContextFetcher || null,
         nowMs: typeof context.nowMs === 'number' ? context.nowMs : Date.now(),
         signal: context.signal || null,
+        firstTokenWaitThresholdSec:
+          params.firstTokenWaitThresholdSec ?? context.firstTokenWaitThresholdSec ?? 30,
+        toolWaitThresholdSec: params.toolWaitThresholdSec ?? context.toolWaitThresholdSec ?? 60,
       });
 
     case 'session.steps':

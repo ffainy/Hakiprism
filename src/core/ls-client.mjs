@@ -6,6 +6,7 @@
 
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { extractRetryDiagnostics } from './alerts.mjs';
 
 const SERVICE_PREFIX = '/exa.language_server_pb.LanguageServerService/';
 const DEFAULT_SOCKET_TIMEOUT_MS = 12_000;
@@ -379,6 +380,7 @@ export function fetchGeneratorMetadataFromList(list) {
 
     // A single retryInfos item is the ordinary attempt record, not a retry.
     const retryAttempts = (Array.isArray(cm.retryInfos) ? cm.retryInfos : []).filter((info) => info?.usage);
+    const retryDiagnostics = extractRetryDiagnostics(cm.retryInfos);
     if (
       retryAttempts.length > 1 &&
       retryAttempts.some((info) =>
@@ -439,7 +441,7 @@ export function fetchGeneratorMetadataFromList(list) {
       estimatedTokensUsed,
       maxContextTokens,
       checkpointIndex: Number(cm.chatStartMetadata?.checkpointIndex ?? -1),
-      retryCount: Array.isArray(cm.retryInfos) ? Math.max(0, cm.retryInfos.length - 1) : 0,
+      ...retryDiagnostics,
     };
 
     calls.push(record);

@@ -39,6 +39,8 @@ export interface TimelinePoint {
   tps: number;
   rateStatus?: 'ok' | 'unreliable' | 'missing';
   rateReasons?: string[];
+  retryCount?: number;
+  errorKind?: string;
   toolCalls: string[];
   bands: ContextBands;
   milestones: MilestoneItem[];
@@ -47,6 +49,38 @@ export interface TimelinePoint {
     inLabel: string;
     response: string;
   };
+}
+
+export interface SessionAlertWait {
+  active: boolean;
+  kind: 'first_token' | 'tool' | null;
+  elapsedSec: number;
+  thresholdSec: number;
+}
+
+export interface SessionAlertError {
+  stepIndex: number;
+  turn: number;
+  kind: string;
+  retryCount: number;
+  retryAfterSec: number | null;
+  occurredAtMs: number;
+  snippet?: string;
+}
+
+export interface SessionAlertSlow {
+  stepIndex: number;
+  turn: number;
+  kind: 'first_token' | 'tool';
+  durationSec: number;
+  thresholdSec: number;
+}
+
+export interface SessionAlertsData {
+  hasAlert: boolean;
+  wait: SessionAlertWait | null;
+  errors: SessionAlertError[];
+  slowRequests?: SessionAlertSlow[];
 }
 
 export interface SessionDetailData {
@@ -127,6 +161,7 @@ export interface SessionDetailData {
     toolSchemaTokens: number;
     toolCount: number;
   };
+  alerts?: SessionAlertsData;
   timeline?: TimelinePoint[];
   milestones?: MilestoneItem[];
 }

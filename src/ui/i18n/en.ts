@@ -435,6 +435,22 @@ export const en = {
   'reqLog.jumpStep': 'Inspect Step #{step} →',
   'reqLog.retry': 'Retry ×{count}',
 
+  // Alerts
+  'alerts.kind.rate_limited': 'Rate limited (HTTP 429)',
+  'alerts.kind.timeout': 'Request timeout',
+  'alerts.kind.overloaded': 'Service overloaded',
+  'alerts.kind.auth': 'Auth error',
+  'alerts.kind.network': 'Network error',
+  'alerts.kind.server_error': 'Server error',
+  'alerts.kind.cancelled': 'Cancelled',
+  'alerts.kind.other': 'Request error',
+  'alerts.errorWithRetry': '{kind} · retried {count}×{wait}',
+  'alerts.errorPlain': '{kind}',
+  'alerts.waitSuggest': ' · suggest wait {sec}s',
+  'alerts.waitFirstToken': 'First token wait {sec}s (threshold {threshold}s)',
+  'alerts.waitTool': 'Tool running {sec}s (threshold {threshold}s)',
+  'alerts.jumpStep': 'Inspect #{step}',
+
   // Core-generated text (localized at render time)
   'core.reason.transcriptNotYetWritten': 'Transcript not yet written for this conversation',
   'core.reason.emptyBlob': 'Empty gen_metadata blob',

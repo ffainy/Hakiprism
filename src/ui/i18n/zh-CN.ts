@@ -437,6 +437,22 @@ export const zhCN: Record<TranslationKey, string> = {
   'reqLog.jumpStep': '查看步骤 #{step} →',
   'reqLog.retry': '重试 {count} 次',
 
+  // Alerts
+  'alerts.kind.rate_limited': '遭遇限流（HTTP 429）',
+  'alerts.kind.timeout': '请求超时',
+  'alerts.kind.overloaded': '服务过载',
+  'alerts.kind.auth': '鉴权失败',
+  'alerts.kind.network': '网络异常',
+  'alerts.kind.server_error': '服务端错误',
+  'alerts.kind.cancelled': '已取消',
+  'alerts.kind.other': '请求异常',
+  'alerts.errorWithRetry': '{kind} · 已重试 {count} 次{wait}',
+  'alerts.errorPlain': '{kind}',
+  'alerts.waitSuggest': ' · 建议等待 {sec}s',
+  'alerts.waitFirstToken': '首 Token 等待 {sec}s（阈值 {threshold}s）',
+  'alerts.waitTool': '工具执行 {sec}s（阈值 {threshold}s）',
+  'alerts.jumpStep': '查看 #{step}',
+
   // Core-generated text (localized at render time)
   'core.reason.transcriptNotYetWritten': '尚未为此会话写入转录记录',
   'core.reason.emptyBlob': 'gen_metadata 数据为空',

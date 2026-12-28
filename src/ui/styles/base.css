@@ -1718,3 +1718,55 @@ body,
   margin-right: 6px;
   vertical-align: middle;
 }
+
+/* Alert banner & timeline retry flags */
+.hp-alert-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklch, var(--hp-warn) 45%, var(--hp-border));
+  background: color-mix(in oklch, var(--hp-warn) 10%, var(--hp-surface));
+  font-size: 12px;
+}
+
+.hp-alert-banner-msg {
+  font-weight: 600;
+  color: var(--hp-warn);
+
+  &.tone-err {
+    color: var(--hp-err);
+  }
+}
+
+.hp-alert-banner-item {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, var(--hp-err) 40%, var(--hp-border));
+  background: color-mix(in oklch, var(--hp-err) 10%, transparent);
+  color: var(--hp-fg);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+
+  &:hover {
+    background: color-mix(in oklch, var(--hp-err) 18%, transparent);
+  }
+}
+
+.hp-alert-banner-jump {
+  color: var(--hp-err);
+  font-family: var(--hp-font-mono);
+  font-size: 10.5px;
+}
+
+.hp-retry-flag {
+  font-family: var(--hp-font-mono);
+  font-size: 8px;
+}

@@ -258,9 +258,17 @@ export async function handleJsonRpcMessage(msg) {
         const payload = cid
           ? await handlePrismRoute('session.detail', { conversationId: cid }, { entry: 'mcp-inline' })
           : await handlePrismRoute('ping', args, { entry: 'mcp-inline' });
+        const alertNote =
+          cid && payload?.found && payload?.alerts?.hasAlert
+            ? payload.alerts.waitActive
+              ? ` Alert: waiting for ${payload.alerts.waitKind || 'response'} (${payload.alerts.waitSec}s).`
+              : ` Alert: ${payload.alerts.errorKind || 'error'}${
+                  payload.alerts.retryCount > 0 ? ` retried ${payload.alerts.retryCount}x` : ''
+                }.`
+            : '';
         const summaryText =
           cid && payload?.found && payload?.contextStats && payload?.tokenStats
-            ? `Context: ${payload.contextStats.currentContextTokens.toLocaleString()} / ${payload.contextStats.maxContextTokens.toLocaleString()} tok (${payload.contextStats.pressurePct}%), Cache Hit ${payload.tokenStats.cacheHitRate}%, ${payload.contextStats.turns} turns.`
+            ? `Context: ${payload.contextStats.currentContextTokens.toLocaleString()} / ${payload.contextStats.maxContextTokens.toLocaleString()} tok (${payload.contextStats.pressurePct}%), Cache Hit ${payload.tokenStats.cacheHitRate}%, ${payload.contextStats.turns} turns.${alertNote}`
             : 'Opened Hakiprism inline context view.';
         return {
           jsonrpc: '2.0',

@@ -483,8 +483,10 @@ export function TimelineChart({
           {/* Milestones & invisible hit targets */}
           {visibleSeries.map((p, idx) => {
             const cx = padL + idx * stepW + stepW / 2;
-            const hasMilestone = p.milestones && p.milestones.length > 0;
-            const mKind = hasMilestone ? p.milestones[0].kind : null;
+            const retryCount = Number(p.retryCount || 0);
+            const isRateAlert = p.errorKind === 'rate_limited' || retryCount > 0;
+            const hasMilestone = (p.milestones && p.milestones.length > 0) || isRateAlert;
+            const mKind = isRateAlert ? 'error' : p.milestones && p.milestones.length > 0 ? p.milestones[0].kind : null;
             const flagColor =
               mKind === 'checkpoint'
                 ? 'var(--prism-injected)'
@@ -493,14 +495,25 @@ export function TimelineChart({
                   : mKind === 'error'
                     ? 'var(--hp-err)'
                     : 'var(--hp-accent)';
+            const flagTitle = [
+              ...(p.milestones || []).map((m) => localizeCoreText(m.label, t)),
+              ...(p.errorKind ? [`error: ${p.errorKind}`] : []),
+              ...(retryCount > 0 ? [`retry ×${retryCount}`] : []),
+            ].join(' · ');
             const showTick = n <= 16 || idx === 0 || idx === n - 1 || idx % Math.ceil(n / 10) === 0;
 
             return (
               <g key={`hit-${p.stepIndex}`}>
                 {hasMilestone && (
                   <circle cx={cx} cy={padT - 8} r={3.5} fill={flagColor}>
-                    <title>{p.milestones.map((m) => localizeCoreText(m.label, t)).join(' · ')}</title>
+                    <title>{flagTitle}</title>
                   </circle>
+                )}
+                {isRateAlert && n <= 40 && (
+                  <text x={cx} y={padT - 13} text-anchor="middle" class="hp-retry-flag" fill="var(--hp-err)">
+                    {p.errorKind === 'rate_limited' ? '429' : '!'}
+                    {retryCount > 0 ? `×${retryCount}` : ''}
+                  </text>
                 )}
                 {showTick && (
                   <text x={cx} y={H - 7} text-anchor="middle" class="hp-axis-text">

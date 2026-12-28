@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { fmtRelativeTime } from '../format';
-import { useI18n } from '../i18n';
+import { useI18n, type TranslationKey } from '../i18n';
 import { localizeCoreText } from '../i18n/core-text';
 import type { PrismTransport } from '../transport-types';
 import type { SessionDetailData } from '../types';
@@ -32,6 +32,17 @@ interface SessionDashboardProps {
 }
 
 const POLL_INTERVAL_MS = 2500;
+
+const ALERT_KIND_KEY: Record<string, TranslationKey> = {
+  rate_limited: 'alerts.kind.rate_limited',
+  timeout: 'alerts.kind.timeout',
+  overloaded: 'alerts.kind.overloaded',
+  auth: 'alerts.kind.auth',
+  network: 'alerts.kind.network',
+  server_error: 'alerts.kind.server_error',
+  cancelled: 'alerts.kind.cancelled',
+  other: 'alerts.kind.other',
+};
 
 export function SessionDashboard({
   transport,
@@ -218,6 +229,52 @@ export function SessionDashboard({
       </nav>
 
       {error && <div class="hp-alert">{t('session.loadError', { error })}</div>}
+
+      {detail?.found && detail.alerts?.hasAlert && (
+        <div class="hp-alert-banner" role="alert">
+          {detail.alerts.wait?.active && (
+            <span class="hp-alert-banner-msg tone-warn">
+              {detail.alerts.wait.kind === 'tool'
+                ? t('alerts.waitTool', {
+                    sec: detail.alerts.wait.elapsedSec,
+                    threshold: detail.alerts.wait.thresholdSec,
+                  })
+                : t('alerts.waitFirstToken', {
+                    sec: detail.alerts.wait.elapsedSec,
+                    threshold: detail.alerts.wait.thresholdSec,
+                  })}
+            </span>
+          )}
+          {(detail.alerts.errors || []).slice(0, 2).map((err) => {
+            const kindLabel = t(ALERT_KIND_KEY[err.kind] || 'alerts.kind.other');
+            const waitNote = err.retryAfterSec
+              ? t('alerts.waitSuggest', { sec: err.retryAfterSec })
+              : '';
+            const msg =
+              err.retryCount > 0
+                ? t('alerts.errorWithRetry', {
+                    kind: kindLabel,
+                    count: err.retryCount,
+                    wait: waitNote,
+                  })
+                : `${t('alerts.errorPlain', { kind: kindLabel })}${waitNote}`;
+            return (
+              <button
+                key={`${err.stepIndex}-${err.kind}`}
+                type="button"
+                class="hp-alert-banner-item tone-err"
+                onClick={() => handleInspectStep(err.stepIndex)}
+                title={err.snippet || msg}
+              >
+                <span>{msg}</span>
+                <span class="hp-alert-banner-jump">
+                  {t('alerts.jumpStep', { step: err.stepIndex })}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {!loading && detail && !detail.found && (
         <section class="hp-card">

@@ -11,9 +11,98 @@ import { isAbsolute, join, relative } from 'node:path';
 import { getAgyPaths } from './paths.mjs';
 import { streamSummarizeTranscriptFile } from './transcript.mjs';
 
-const CLI_SCHEMA_VERSION = 2;
+const CLI_SCHEMA_VERSION = 3;
 const MAX_CLI_SESSIONS = 4096;
+const REQUEST_LOG_PER_SESSION_CAP = 1000;
 const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
+
+const REQUEST_LOG_DDL = `
+  CREATE TABLE IF NOT EXISTS request_log (
+    conversation_id TEXT NOT NULL,
+    step_index INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'desktop',
+    turn INTEGER NOT NULL DEFAULT 0,
+    created_ms INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    thinking_output_tokens INTEGER NOT NULL DEFAULT 0,
+    response_output_tokens INTEGER NOT NULL DEFAULT 0,
+    context_total INTEGER NOT NULL DEFAULT 0,
+    max_context_tokens INTEGER NOT NULL DEFAULT 0,
+    ttft_ms INTEGER,
+    streaming_ms INTEGER,
+    total_ms INTEGER,
+    tps REAL,
+    rate_status TEXT NOT NULL DEFAULT '',
+    rate_reasons_json TEXT NOT NULL DEFAULT '[]',
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    error_kind TEXT NOT NULL DEFAULT '',
+    cost_usd REAL NOT NULL DEFAULT 0,
+    pricing_source TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (conversation_id, step_index)
+  );
+  CREATE INDEX IF NOT EXISTS idx_request_log_created ON request_log(created_ms DESC);
+  CREATE INDEX IF NOT EXISTS idx_request_log_model ON request_log(model, created_ms DESC);
+`;
+
+function writeCliRequestRows(db, conversationId, requests, { fullReplace = false } = {}) {
+  if (fullReplace) {
+    db.prepare("DELETE FROM request_log WHERE conversation_id = ? AND source = 'cli'").run(conversationId);
+  }
+  const list = Array.isArray(requests) ? requests : [];
+  if (list.length > 0) {
+    const insertStmt = db.prepare(`
+      INSERT OR REPLACE INTO request_log (
+        conversation_id, step_index, source, turn, created_ms, model,
+        input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+        thinking_output_tokens, response_output_tokens, context_total, max_context_tokens,
+        ttft_ms, streaming_ms, total_ms, tps, rate_status, rate_reasons_json,
+        retry_count, error_kind, cost_usd, pricing_source
+      ) VALUES (?, ?, 'cli', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const rec of list) {
+      if (!rec || !Number.isInteger(rec.stepIndex)) continue;
+      insertStmt.run(
+        conversationId,
+        rec.stepIndex,
+        rec.turn || 0,
+        rec.createdMs || 0,
+        rec.model || 'unknown',
+        rec.inputTokens || 0,
+        rec.cacheReadTokens || 0,
+        rec.cacheWriteTokens || 0,
+        rec.outputTokens || 0,
+        rec.thinkingOutputTokens || 0,
+        rec.responseOutputTokens || 0,
+        rec.contextTotal || 0,
+        rec.maxContextTokens || 0,
+        rec.ttftMs ?? null,
+        rec.streamingMs ?? null,
+        rec.totalMs ?? null,
+        rec.tps ?? null,
+        rec.rateStatus || 'missing',
+        JSON.stringify(Array.isArray(rec.rateReasons) ? rec.rateReasons : []),
+        rec.retryCount || 0,
+        rec.errorKind || '',
+        rec.costUsd || 0,
+        rec.pricingSource || '',
+      );
+    }
+  }
+  const capStmt = db.prepare(`
+    DELETE FROM request_log
+    WHERE conversation_id = ? AND source = 'cli'
+      AND step_index NOT IN (
+        SELECT step_index FROM request_log
+        WHERE conversation_id = ? AND source = 'cli'
+        ORDER BY step_index DESC LIMIT ?
+      )
+  `);
+  capStmt.run(conversationId, conversationId, REQUEST_LOG_PER_SESSION_CAP);
+}
 
 function isContainedInRoot(rootReal, targetReal) {
   const rel = relative(rootReal, targetReal);
@@ -75,6 +164,7 @@ function ensureCliTable(db) {
       summary_json TEXT NOT NULL
     );
   `);
+  db.exec(REQUEST_LOG_DDL);
   const verRow = db.prepare("SELECT value FROM meta WHERE key = 'cli_schema_version'").get();
   if (!verRow || Number(verRow.value) !== CLI_SCHEMA_VERSION) {
     db.exec('BEGIN IMMEDIATE');
@@ -155,6 +245,7 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
 
   const liveIds = new Set();
   const pendingUpserts = [];
+  const pendingRequestWrites = [];
   const now = Date.now();
   let scanned = 0;
   let reindexed = 0;
@@ -192,6 +283,7 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
       startOffset: prevSummary && prevAnchors ? prev.lastByteOffset : 0,
       expectedAnchors: prevAnchors,
       baseRollup: prevSummary,
+      source: 'cli',
     });
     if (streamed?.summary) {
       rollups.set(item.id, streamed.summary);
@@ -204,12 +296,17 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
         JSON.stringify(streamed.anchors),
         JSON.stringify(streamed.summary),
       ]);
+      pendingRequestWrites.push({
+        convId: item.id,
+        fullReplace: !streamed.incremental,
+        requests: streamed.requestDelta || [],
+      });
       reindexed += 1;
       if (streamed.incremental) incrementalAppended += 1;
     }
   }
 
-  if (db && pendingUpserts.length > 0) {
+  if (db && (pendingUpserts.length > 0 || pendingRequestWrites.length > 0)) {
     const upsertStmt = db.prepare(`
       INSERT OR REPLACE INTO cli_session_index
         (conversation_id, mtime_ms, size_bytes, indexed_at, last_byte_offset, anchors_json, summary_json)
@@ -218,6 +315,11 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
     db.exec('BEGIN');
     try {
       for (const row of pendingUpserts) upsertStmt.run(...row);
+      for (const write of pendingRequestWrites) {
+        writeCliRequestRows(db, write.convId, write.requests, {
+          fullReplace: write.fullReplace,
+        });
+      }
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -228,9 +330,13 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
   const staleIds = [...cachedMeta.keys()].filter((id) => !liveIds.has(id));
   if (db && staleIds.length > 0) {
     const delStmt = db.prepare('DELETE FROM cli_session_index WHERE conversation_id = ?');
+    const delReqStmt = db.prepare("DELETE FROM request_log WHERE conversation_id = ? AND source = 'cli'");
     db.exec('BEGIN');
     try {
-      for (const id of staleIds) delStmt.run(id);
+      for (const id of staleIds) {
+        delStmt.run(id);
+        delReqStmt.run(id);
+      }
       db.exec('COMMIT');
     } catch {
       db.exec('ROLLBACK');

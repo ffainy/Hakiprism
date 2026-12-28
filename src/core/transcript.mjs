@@ -13,7 +13,7 @@ import { open as fsOpen } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { setImmediate as yieldEventLoop } from 'node:timers/promises';
 import { getTranscriptPaths } from './paths.mjs';
-import { classifyModel, estimateCostUsd, estimateTokens } from './pricing.mjs';
+import { classifyModel, estimateCostUsd, estimateTokens, getPricingSource } from './pricing.mjs';
 
 export function unwrapArgValue(raw) {
   if (typeof raw !== 'string') return raw;
@@ -191,6 +191,81 @@ export function dedupeTranscriptRows(rawRows) {
   return unindexed.length > 0 ? [...ordered, ...unindexed] : ordered;
 }
 
+/**
+ * Extracts a structured per-request audit record from a `PLANNER_RESPONSE`
+ * transcript row. Timing fields (`ttftMs`, `streamingMs`, `totalMs`, `tps`)
+ * are left `null` here and enriched later from Language Server metadata or
+ * adjacent step timestamps.
+ */
+export function extractRequestRecord(stepObj, stateContext = {}) {
+  if (!stepObj || typeof stepObj !== 'object' || stepObj.type !== 'PLANNER_RESPONSE') return null;
+  const rawIdx = stepObj.step_index;
+  if (
+    rawIdx === undefined ||
+    rawIdx === null ||
+    rawIdx === '' ||
+    !Number.isInteger(Number(rawIdx)) ||
+    Number(rawIdx) < 0
+  ) {
+    return null;
+  }
+  const stepIndex = Number(rawIdx);
+  const createdRaw = stepObj.created_at ? Date.parse(stepObj.created_at) : NaN;
+  const createdMs = Number.isFinite(createdRaw) && createdRaw > 0 ? createdRaw : 0;
+  const day = createdMs > 0 ? localDateKey(createdMs) : '';
+  const model = String(stepObj.model || 'unknown').trim() || 'unknown';
+  const inputTokens = Number(stepObj.input_tokens || 0);
+  const cacheReadTokens = Number(stepObj.cache_read_tokens || 0);
+  const cacheWriteTokens = Number(stepObj.cache_write_tokens ?? stepObj.cacheWriteTokens ?? 0);
+  const outputTokens = Number(stepObj.output_tokens || 0);
+  const thinkingOutputTokens = Number(
+    stepObj.thinking_output_tokens ?? stepObj.thinkingOutputTokens ?? 0,
+  );
+  const rawRespOut = stepObj.response_output_tokens ?? stepObj.responseOutputTokens;
+  const responseOutputTokens =
+    rawRespOut !== undefined && rawRespOut !== null
+      ? Number(rawRespOut)
+      : Math.max(0, outputTokens - thinkingOutputTokens);
+  const contextTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
+  const maxContextTokens = Number(stepObj.max_context_tokens ?? stepObj.maxContextTokens ?? 0);
+  const retryCount = Math.max(0, Math.round(Number(stepObj.retry_count ?? stepObj.retryCount ?? 0) || 0));
+  const errorKind = String(stepObj.error_kind ?? stepObj.errorKind ?? '').trim().slice(0, 32);
+  const costUsd = estimateCostUsd(model, {
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    date: day,
+  });
+  const pricingSource = getPricingSource(model, day);
+
+  return {
+    stepIndex,
+    source: stateContext.source || 'desktop',
+    turn: Math.max(0, Number(stateContext.turn ?? 0) || 0),
+    createdMs,
+    model,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    thinkingOutputTokens,
+    responseOutputTokens,
+    contextTotal,
+    maxContextTokens,
+    ttftMs: null,
+    streamingMs: null,
+    totalMs: null,
+    tps: null,
+    rateStatus: 'missing',
+    rateReasons: [],
+    retryCount,
+    errorKind,
+    costUsd,
+    pricingSource,
+  };
+}
+
 function createDailyBucket() {
   return {
     inputTokens: 0,
@@ -235,6 +310,8 @@ function createRollupState(base = null) {
       lastModel: String(base.lastModel || ''),
       totalCostUsd: Number(base.totalCostUsd || 0),
       maxStepIndex: Number.isInteger(base.maxStepIndex) ? base.maxStepIndex : -1,
+      requests: [],
+      source: 'desktop',
     };
   }
   return {
@@ -261,6 +338,8 @@ function createRollupState(base = null) {
     lastModel: '',
     totalCostUsd: 0,
     maxStepIndex: -1,
+    requests: [],
+    source: 'desktop',
   };
 }
 
@@ -311,6 +390,13 @@ function foldTranscriptRow(state, obj) {
     }
   } else if (type === 'PLANNER_RESPONSE') {
     state.plannerCalls += 1;
+    const reqRecord = extractRequestRecord(obj, {
+      turn: state.turnCount,
+      source: state.source || 'desktop',
+    });
+    if (reqRecord && Array.isArray(state.requests)) {
+      state.requests.push(reqRecord);
+    }
     const inTok = Number(obj.input_tokens || 0);
     const cacheTok = Number(obj.cache_read_tokens || 0);
     const cacheWriteTok = Number(obj.cache_write_tokens ?? obj.cacheWriteTokens ?? 0);
@@ -488,7 +574,8 @@ export function summarizeTranscriptFile(filePath) {
   for (const obj of rows) {
     foldTranscriptRow(state, obj);
   }
-  return finalizeRollupState(state, stat);
+  const summary = finalizeRollupState(state, stat);
+  return { ...summary, requests: state.requests };
 }
 
 const ANCHOR_SAMPLE_BYTES = 4096;
@@ -537,6 +624,7 @@ export async function streamSummarizeTranscriptFile(
     baseRollup = null,
     chunkBytes = 64 * 1024,
     yieldSliceMs = 25,
+    source = 'desktop',
   } = {},
 ) {
   if (!filePath || !existsSync(filePath)) return null;
@@ -658,6 +746,7 @@ export async function streamSummarizeTranscriptFile(
 
     const deduped = dedupeTranscriptRows(pass.rows);
     const state = createRollupState(incremental ? baseRollup : null);
+    state.source = source || 'desktop';
     for (const obj of deduped) {
       foldTranscriptRow(state, obj);
     }
@@ -669,6 +758,7 @@ export async function streamSummarizeTranscriptFile(
       anchors,
       incremental,
       yieldCount,
+      requestDelta: state.requests,
     };
   } catch {
     return null;
@@ -795,6 +885,11 @@ export function parseConversationTranscript(conversationId, { preferFull = false
         cacheReadTokens: Number(r.cache_read_tokens || 0),
         cacheWriteTokens: Number(r.cache_write_tokens ?? r.cacheWriteTokens ?? 0),
         outputTokens: Number(r.output_tokens || 0),
+        thinkingOutputTokens: Number(r.thinking_output_tokens ?? r.thinkingOutputTokens ?? 0),
+        responseOutputTokens: Number(r.response_output_tokens ?? r.responseOutputTokens ?? 0),
+        maxContextTokens: Number(r.max_context_tokens ?? r.maxContextTokens ?? 0),
+        retryCount: Math.max(0, Number(r.retry_count ?? r.retryCount ?? 0) || 0),
+        errorKind: String(r.error_kind ?? r.errorKind ?? '').trim(),
         hasActualUsage:
           r.input_tokens !== undefined ||
           r.cache_read_tokens !== undefined ||

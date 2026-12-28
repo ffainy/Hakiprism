@@ -10,14 +10,16 @@ import { ContextBrowser } from './ContextBrowser';
 import { FileActivity } from './FileActivity';
 import { FleetView } from './FleetView';
 import { PromptAudit } from './PromptAudit';
+import { RequestLogView } from './RequestLogView';
 import { SessionStats } from './SessionStats';
 import { TimelineChart } from './TimelineChart';
 
-export type SessionTab = 'timeline' | 'browser' | 'audit' | 'files' | 'commands' | 'fleet';
+export type SessionTab = 'timeline' | 'requests' | 'browser' | 'audit' | 'files' | 'commands' | 'fleet';
 
 interface SessionDashboardProps {
   transport: PrismTransport;
   conversationId: string;
+  initialStepIndex?: number | null;
   onBackToOverview?: () => void;
   onSelectConversation?: (id: string) => void;
   renderTabContent?: (args: {
@@ -34,6 +36,7 @@ const POLL_INTERVAL_MS = 2500;
 export function SessionDashboard({
   transport,
   conversationId,
+  initialStepIndex = null,
   onBackToOverview,
   onSelectConversation,
   renderTabContent,
@@ -79,12 +82,17 @@ export function SessionDashboard({
   useEffect(() => {
     requestEpochRef.current += 1;
     etagRef.current = null;
-    setSelectedStepIndex(null);
+    if (typeof initialStepIndex === 'number' && Number.isFinite(initialStepIndex)) {
+      setSelectedStepIndex(initialStepIndex);
+      setTab('browser');
+    } else {
+      setSelectedStepIndex(null);
+    }
     void loadDetail({ silent: false });
     return () => {
       requestEpochRef.current += 1;
     };
-  }, [conversationId, loadDetail]);
+  }, [conversationId, initialStepIndex, loadDetail]);
 
   // Visibility-aware lightweight ETag polling: ONLY active when panel is visible & session is running
   useEffect(() => {
@@ -130,6 +138,7 @@ export function SessionDashboard({
 
   const tabs: Array<{ id: SessionTab; label: string }> = [
     { id: 'timeline', label: t('tabs.timeline') },
+    { id: 'requests', label: t('tabs.requests') },
     { id: 'browser', label: t('tabs.browser') },
     { id: 'audit', label: t('tabs.audit') },
     {
@@ -227,6 +236,14 @@ export function SessionDashboard({
             onInspectInBrowser={handleInspectStep}
           />
         </div>
+      )}
+
+      {detail?.found && tab === 'requests' && (
+        <RequestLogView
+          transport={transport}
+          conversationId={conversationId}
+          onJumpStep={handleInspectStep}
+        />
       )}
 
       {detail?.found && tab === 'browser' && (

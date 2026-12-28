@@ -3,16 +3,18 @@ import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
 import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { OverviewData, QuotaSummaryData } from '../types';
+import { RequestLogView } from './RequestLogView';
 
 interface OverviewDashboardProps {
   transport: PrismTransport;
-  onSelectSession: (conversationId: string) => void;
+  onSelectSession: (conversationId: string, stepIndex?: number) => void;
 }
 
 type RangeKey = 'today' | '7d' | '30d' | 'all';
 type SortKey = 'recent' | 'tokens' | 'peak';
 type SourceKey = 'all' | 'desktop' | 'cli';
 type DailyChartMode = 'stacked' | 'iceberg';
+type OverviewViewMode = 'overview' | 'requests';
 
 const DAILY_CHART_MODE_KEY = 'hakiprism.dailyChartMode';
 
@@ -89,6 +91,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
   const [appliedQuery, setAppliedQuery] = useState<string>('');
   const [sort, setSort] = useState<SortKey>('recent');
   const [dailyChartMode, setDailyChartMode] = useState<DailyChartMode>(loadDailyChartMode);
+  const [viewMode, setViewMode] = useState<OverviewViewMode>('overview');
 
   const changeDailyChartMode = (next: DailyChartMode) => {
     setDailyChartMode(next);
@@ -228,8 +231,49 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
     ),
   );
 
+  if (viewMode === 'requests') {
+    return (
+      <div class="hp-stack">
+        <div class="hp-overview-bar">
+          <div class="hp-seg-group">
+            <button
+              type="button"
+              class="hp-seg-btn"
+              onClick={() => setViewMode('overview')}
+            >
+              {t('overview.view.overview')}
+            </button>
+            <button type="button" class="hp-seg-btn active" onClick={() => setViewMode('requests')}>
+              {t('overview.view.requests')}
+            </button>
+          </div>
+        </div>
+        <RequestLogView transport={transport} onSelectConversation={onSelectSession} />
+      </div>
+    );
+  }
+
   return (
     <div class="hp-stack">
+      <div class="hp-overview-bar">
+        <div class="hp-seg-group">
+          <button
+            type="button"
+            class="hp-seg-btn active"
+            onClick={() => setViewMode('overview')}
+          >
+            {t('overview.view.overview')}
+          </button>
+          <button
+            type="button"
+            class="hp-seg-btn"
+            onClick={() => setViewMode('requests')}
+          >
+            {t('overview.view.requests')}
+          </button>
+        </div>
+      </div>
+
       {/* Range & Sync Toolbar */}
       <div class="hp-overview-bar">
         <div class="hp-seg-group">

@@ -1610,3 +1610,90 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in oklch, var(--hp-accent) 55%, transparent);
 }
+
+/* Request Log table & controls */
+.hp-req-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hp-req-date-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.hp-req-date {
+  width: 126px;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.hp-req-summary {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.hp-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.hp-req-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+
+  & th {
+    text-align: left;
+    padding: 6px 8px;
+    font-weight: 600;
+    color: var(--hp-fg-muted);
+    border-bottom: 1px solid var(--hp-border);
+    white-space: nowrap;
+  }
+
+  & td {
+    padding: 6px 8px;
+    border-bottom: 1px solid color-mix(in oklch, var(--hp-border) 65%, transparent);
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+
+  & tbody tr:last-child td {
+    border-bottom: none;
+  }
+}
+
+.hp-req-row {
+  cursor: pointer;
+  transition: background 0.12s ease;
+
+  &:hover {
+    background: color-mix(in oklch, var(--hp-accent) 10%, transparent);
+  }
+}
+
+.hp-req-session-id {
+  color: var(--hp-fg-muted);
+}
+
+.hp-req-model {
+  color: var(--hp-fg);
+  font-weight: 500;
+}
+
+.hp-req-tier {
+  margin-left: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.hp-req-retry {
+  margin-left: 4px;
+  font-size: 10px;
+}

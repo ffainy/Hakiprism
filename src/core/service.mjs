@@ -16,7 +16,7 @@ import {
   fetchUserQuotaSummary,
 } from './ls-client.mjs';
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
-import { classifyModel, estimateCostUsd, quotaFamily } from './pricing.mjs';
+import { classifyModel, estimateCostUsd, getPricingSource, quotaFamily } from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
 import { computeQuotaPace, QuotaCalibrationEngine } from './quota.mjs';
 import { classifyRates, summarizeRates } from './rate-quality.mjs';
@@ -851,13 +851,16 @@ async function buildSessionDetail(
       };
       rateSamples.push(sample);
 
-      totalCostUsd += estimateCostUsd(modelSlug, {
+      const pointDateKey = s.createdMs > 0 ? localDateKey(s.createdMs) : '';
+      const pointCostUsd = estimateCostUsd(modelSlug, {
         inputTokens: inTok,
         cacheReadTokens: cacheTok,
         cacheWriteTokens: cacheWriteTok,
         outputTokens: outTok,
-        date: s.createdMs > 0 ? localDateKey(s.createdMs) : '',
+        date: pointDateKey,
       });
+      totalCostUsd += pointCostUsd;
+      const pointPricingSource = getPricingSource(modelSlug, pointDateKey);
 
       // Normalize the 6-band breakdown of current context window to match exact `contextTotal`
       const rawBuckets = {
@@ -939,6 +942,10 @@ async function buildSessionDetail(
         tps: 0,
         rateStatus: 'missing',
         rateReasons: [],
+        costUsd: pointCostUsd,
+        pricingSource: pointPricingSource,
+        retryCount: Math.max(0, Number(lsCall?.retryCount ?? s.retryCount ?? 0) || 0),
+        errorKind: String(lsCall?.errorKind ?? s.errorKind ?? ''),
         toolCalls: s.toolCalls.map((tc) => tc.name),
         bands,
         milestones: stepMilestones,
@@ -968,6 +975,15 @@ async function buildSessionDetail(
       sample.status === 'ok' && typeof sample.tps === 'number' && Number.isFinite(sample.tps)
         ? Math.round(sample.tps * 10) / 10
         : 0;
+  }
+
+  if (lsMeta && Array.isArray(lsMeta.calls) && lsMeta.calls.length > 0 && timeline.length > 0) {
+    try {
+      const enrichedRows = buildRequestRowsFromTimeline(safeId, timeline, { source: 'desktop' });
+      store.updateRequestLogTimings?.(safeId, enrichedRows);
+    } catch {
+      // Best-effort timing write-back; never block session detail
+    }
   }
 
   const latestPoint = timeline[timeline.length - 1] || null;
@@ -1204,6 +1220,453 @@ async function buildSessionDetail(
     },
     timeline,
     milestones,
+  };
+}
+
+export function computeCacheTier(cacheHitRate) {
+  if (typeof cacheHitRate !== 'number' || !Number.isFinite(cacheHitRate)) return null;
+  if (cacheHitRate >= 90) return 'hot';
+  if (cacheHitRate >= 50) return 'warm';
+  return 'miss';
+}
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+/**
+ * Converts a session detail `timeline` (which merges LS exact timings and
+ * rate-quality quarantine results) into request-log audit rows.
+ */
+export function buildRequestRowsFromTimeline(conversationId, timeline, { source = 'desktop' } = {}) {
+  if (!Array.isArray(timeline) || timeline.length === 0) return [];
+  const createdMsList = timeline.map((pt) => {
+    const ms = pt.createdAt ? Date.parse(pt.createdAt) : NaN;
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  });
+
+  const rows = [];
+  for (let i = 0; i < timeline.length; i += 1) {
+    const pt = timeline[i];
+    const createdMs = createdMsList[i];
+    const ttftMs = typeof pt.ttftMs === 'number' && pt.ttftMs > 0 ? Math.round(pt.ttftMs) : null;
+    const streamingMs =
+      typeof pt.streamingMs === 'number' && pt.streamingMs > 0 ? Math.round(pt.streamingMs) : null;
+
+    let totalMs = null;
+    let totalMsEstimated = false;
+    if (ttftMs !== null || streamingMs !== null) {
+      const sum = Math.round((ttftMs || 0) + (streamingMs || 0));
+      if (sum > 0) totalMs = sum;
+    }
+    if (totalMs === null && createdMs > 0) {
+      const nextMs = i + 1 < createdMsList.length ? createdMsList[i + 1] : 0;
+      const prevMs = i > 0 ? createdMsList[i - 1] : 0;
+      if (nextMs > createdMs) {
+        totalMs = nextMs - createdMs;
+        totalMsEstimated = true;
+      } else if (prevMs > 0 && createdMs > prevMs) {
+        totalMs = createdMs - prevMs;
+        totalMsEstimated = true;
+      }
+    }
+
+    const inputTokens = Number(pt.inputTokens || 0);
+    const cacheReadTokens = Number(pt.cacheReadTokens || 0);
+    const cacheWriteTokens = Number(pt.cacheWriteTokens || 0);
+    const outputTokens = Number(pt.outputTokens || 0);
+    const promptTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
+    const cacheHitRate =
+      typeof pt.cacheHitRate === 'number' && Number.isFinite(pt.cacheHitRate)
+        ? pt.cacheHitRate
+        : promptTotal > 0
+          ? round1((cacheReadTokens / promptTotal) * 100)
+          : null;
+    const rateStatus = pt.rateStatus || 'missing';
+    const rateReasons = Array.isArray(pt.rateReasons) ? [...pt.rateReasons] : [];
+    const streamingTps =
+      rateStatus === 'ok' && typeof pt.tps === 'number' && pt.tps > 0 ? round1(pt.tps) : null;
+    const overallTps =
+      totalMs !== null && totalMs > 0 && outputTokens > 0 ? round1(outputTokens / (totalMs / 1000)) : null;
+    const pointDateKey = createdMs > 0 ? localDateKey(createdMs) : '';
+    const costUsd =
+      typeof pt.costUsd === 'number' && Number.isFinite(pt.costUsd)
+        ? pt.costUsd
+        : estimateCostUsd(pt.model, {
+            inputTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            outputTokens,
+            date: pointDateKey,
+          });
+    const pricingSource = pt.pricingSource || getPricingSource(pt.model, pointDateKey);
+
+    rows.push({
+      conversationId,
+      stepIndex: pt.stepIndex,
+      source,
+      turn: Number(pt.turn || 0),
+      createdMs,
+      model: pt.model || 'unknown',
+      modelDisplayName: pt.modelDisplayName || classifyModel(pt.model).displayName,
+      inputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      outputTokens,
+      thinkingOutputTokens: Number(pt.thinkingOutputTokens || 0),
+      responseOutputTokens: Number(pt.responseOutputTokens || 0),
+      cacheHitRate,
+      cacheTier: computeCacheTier(cacheHitRate),
+      ttftMs,
+      streamingMs,
+      totalMs,
+      totalMsEstimated,
+      overallTps,
+      streamingTps,
+      rateStatus,
+      rateReasons,
+      costUsd,
+      pricingSource,
+      retryCount: Math.max(0, Number(pt.retryCount || 0) || 0),
+      errorKind: String(pt.errorKind || ''),
+    });
+  }
+  return rows;
+}
+
+function mapDbRequestRow(r) {
+  const inputTokens = Number(r.input_tokens || 0);
+  const cacheReadTokens = Number(r.cache_read_tokens || 0);
+  const cacheWriteTokens = Number(r.cache_write_tokens || 0);
+  const outputTokens = Number(r.output_tokens || 0);
+  const promptTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
+  const cacheHitRate = promptTotal > 0 ? round1((cacheReadTokens / promptTotal) * 100) : null;
+  const ttftMs = r.ttft_ms === null || r.ttft_ms === undefined ? null : Number(r.ttft_ms);
+  const streamingMs =
+    r.streaming_ms === null || r.streaming_ms === undefined ? null : Number(r.streaming_ms);
+  const totalMs = r.total_ms === null || r.total_ms === undefined ? null : Number(r.total_ms);
+  const rateStatus = String(r.rate_status || 'missing');
+  const rawTps = r.tps === null || r.tps === undefined ? null : Number(r.tps);
+  let rateReasons = [];
+  try {
+    const parsed = JSON.parse(r.rate_reasons_json || '[]');
+    if (Array.isArray(parsed)) rateReasons = parsed;
+  } catch {
+    rateReasons = [];
+  }
+  const streamingTps = rateStatus === 'ok' && rawTps !== null && rawTps > 0 ? round1(rawTps) : null;
+  const overallTps =
+    totalMs !== null && totalMs > 0 && outputTokens > 0 ? round1(outputTokens / (totalMs / 1000)) : null;
+
+  return {
+    conversationId: r.conversation_id,
+    stepIndex: Number(r.step_index),
+    source: r.source || 'desktop',
+    turn: Number(r.turn || 0),
+    createdMs: Number(r.created_ms || 0),
+    model: r.model || '',
+    modelDisplayName: classifyModel(r.model).displayName,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    thinkingOutputTokens: Number(r.thinking_output_tokens || 0),
+    responseOutputTokens: Number(r.response_output_tokens || 0),
+    cacheHitRate,
+    cacheTier: computeCacheTier(cacheHitRate),
+    ttftMs,
+    streamingMs,
+    totalMs,
+    overallTps,
+    streamingTps,
+    rateStatus,
+    rateReasons,
+    costUsd: Number(r.cost_usd || 0),
+    pricingSource: String(r.pricing_source || ''),
+    retryCount: Number(r.retry_count || 0),
+    errorKind: String(r.error_kind || ''),
+  };
+}
+
+export function computeRequestSummary(rows) {
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let costUsd = 0;
+  let pricedTokens = 0;
+  let fallbackTokens = 0;
+  let overrideTokens = 0;
+  let ttftSum = 0;
+  let ttftCount = 0;
+  let eligRespTokens = 0;
+  let eligStreamMs = 0;
+
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const i = Number(r.inputTokens || 0);
+    const cr = Number(r.cacheReadTokens || 0);
+    const cw = Number(r.cacheWriteTokens || 0);
+    const o = Number(r.outputTokens || 0);
+    inputTokens += i;
+    cacheReadTokens += cr;
+    cacheWriteTokens += cw;
+    outputTokens += o;
+    costUsd += Number(r.costUsd || 0);
+    const tot = i + cr + cw + o;
+    if (r.pricingSource === 'official' || r.pricingSource === 'override') pricedTokens += tot;
+    if (r.pricingSource === 'fallback') fallbackTokens += tot;
+    if (r.pricingSource === 'override') overrideTokens += tot;
+    if (typeof r.ttftMs === 'number' && Number.isFinite(r.ttftMs)) {
+      ttftSum += r.ttftMs;
+      ttftCount += 1;
+    }
+    if (r.rateStatus === 'ok' && typeof r.streamingMs === 'number' && r.streamingMs > 0) {
+      eligRespTokens += Number(r.responseOutputTokens || 0);
+      eligStreamMs += r.streamingMs;
+    }
+  }
+
+  const promptTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
+  return {
+    requests: Array.isArray(rows) ? rows.length : 0,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    cacheHitRate: promptTotal > 0 ? round1((cacheReadTokens / promptTotal) * 100) : null,
+    costUsd: Math.round(costUsd * 10_000) / 10_000,
+    pricedTokens,
+    fallbackTokens,
+    overrideTokens,
+    avgTtftMs: ttftCount > 0 ? round1(ttftSum / ttftCount) : null,
+    avgTps: eligStreamMs > 0 ? round1(eligRespTokens / (eligStreamMs / 1000)) : null,
+  };
+}
+
+function parseLocalDateStartMs(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw || '').trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const ms = d.getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function getRequestLogBounds(params, nowMs = Date.now()) {
+  const hasFrom = typeof params.from === 'string' && parseLocalDateStartMs(params.from) !== null;
+  const hasTo = typeof params.to === 'string' && parseLocalDateStartMs(params.to) !== null;
+  if (hasFrom || hasTo) {
+    const minMs = hasFrom ? parseLocalDateStartMs(params.from) : 0;
+    const toStart = hasTo ? parseLocalDateStartMs(params.to) : null;
+    return { minMs, maxMs: toStart !== null ? toStart + 86_400_000 : Infinity };
+  }
+  const range = ['today', '7d', '30d', 'all'].includes(params.range) ? params.range : 'all';
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (range === 'today') return { minMs: startOfToday, maxMs: Infinity };
+  if (range === '7d') return { minMs: startOfToday - 6 * 86_400_000, maxMs: Infinity };
+  if (range === '30d') return { minMs: startOfToday - 29 * 86_400_000, maxMs: Infinity };
+  return { minMs: 0, maxMs: Infinity };
+}
+
+function buildModelOptions(models) {
+  const uniq = new Map();
+  for (const m of models) {
+    const name = String(m || '').trim();
+    if (!name || uniq.has(name)) continue;
+    uniq.set(name, { model: name, displayName: classifyModel(name).displayName });
+  }
+  return [...uniq.values()].sort((a, b) => a.model.localeCompare(b.model));
+}
+
+async function queryRequestLog(params = {}, context = {}) {
+  const store = context.store || sharedIndexStore;
+  const cacheFilter = ['hot', 'warm', 'miss'].includes(params.cacheFilter) ? params.cacheFilter : 'all';
+  const sourceFilter = ['desktop', 'cli'].includes(params.source) ? params.source : 'all';
+  const modelFilter = typeof params.model === 'string' && params.model.trim() ? params.model.trim() : null;
+  const page = Math.max(1, Math.floor(Number(params.page || 1)) || 1);
+  const pageSize = Math.min(100, Math.max(1, Math.floor(Number(params.pageSize || 25)) || 25));
+  const nowMs = Date.now();
+  const { minMs, maxMs } = getRequestLogBounds(params, nowMs);
+
+  const rawConvId =
+    params.conversationId !== undefined && params.conversationId !== null && params.conversationId !== ''
+      ? params.conversationId
+      : context.conversationId || null;
+
+  if (rawConvId) {
+    const safeId = sanitizeConversationId(rawConvId);
+    if (!safeId) {
+      const err = new Error('Invalid or missing conversationId');
+      err.status = 400;
+      throw err;
+    }
+
+    // Desktop transcript exists -> merge real-time LS timing via buildSessionDetail
+    let rows = null;
+    if (store.getParsedTranscript(safeId, { preferFull: false })) {
+      const detail = await buildSessionDetail(safeId, {
+        store,
+        skipLs: Boolean(params.skipLs ?? context.skipLs),
+        lsMetaOverride: context.lsMetaOverride || null,
+        hostContextOverride: context.hostContextOverride || null,
+        hostContextFetcher: context.hostContextFetcher || null,
+        nowMs: typeof context.nowMs === 'number' ? context.nowMs : nowMs,
+        signal: context.signal || null,
+      }).catch(() => null);
+      if (detail?.found) {
+        rows = buildRequestRowsFromTimeline(safeId, detail.timeline || [], { source: 'desktop' });
+      }
+    }
+
+    if (!rows) {
+      if (params.skipSync !== true) {
+        await Promise.all([
+          store.syncIndexAsync().catch(() => null),
+          syncCliUsageIndex(store.getDatabase()).catch(() => null),
+        ]);
+      }
+      const db = store.getDatabase();
+      const dbRows = db
+        .prepare('SELECT * FROM request_log WHERE conversation_id = ? ORDER BY created_ms DESC, step_index DESC')
+        .all(safeId);
+      rows = dbRows.map(mapDbRequestRow);
+    }
+
+    const baseScoped = rows.filter((r) => {
+      if (minMs > 0 && r.createdMs < minMs) return false;
+      if (Number.isFinite(maxMs) && r.createdMs >= maxMs) return false;
+      if (sourceFilter !== 'all' && r.source !== sourceFilter) return false;
+      return true;
+    });
+    const availableModels = buildModelOptions(baseScoped.map((r) => r.model));
+    const filtered = baseScoped
+      .filter((r) => !modelFilter || r.model === modelFilter)
+      .filter((r) => cacheFilter === 'all' || r.cacheTier === cacheFilter)
+      .sort((a, b) => b.createdMs - a.createdMs || b.stepIndex - a.stepIndex);
+
+    const total = filtered.length;
+    const start = (page - 1) * pageSize;
+    return {
+      rows: filtered.slice(start, start + pageSize),
+      total,
+      page,
+      pageSize,
+      summary: computeRequestSummary(filtered),
+      availableModels,
+    };
+  }
+
+  if (params.skipSync !== true) {
+    await Promise.all([
+      store.syncIndexAsync().catch(() => null),
+      syncCliUsageIndex(store.getDatabase()).catch(() => null),
+    ]);
+  }
+  const db = store.getDatabase();
+
+  const whereBase = [];
+  const whereParams = [];
+  if (minMs > 0) {
+    whereBase.push('created_ms >= ?');
+    whereParams.push(minMs);
+  }
+  if (Number.isFinite(maxMs)) {
+    whereBase.push('created_ms < ?');
+    whereParams.push(maxMs);
+  }
+  if (sourceFilter !== 'all') {
+    whereBase.push('source = ?');
+    whereParams.push(sourceFilter);
+  }
+
+  const whereFiltered = [...whereBase];
+  const filterParams = [...whereParams];
+  if (modelFilter) {
+    whereFiltered.push('model = ?');
+    filterParams.push(modelFilter);
+  }
+  if (cacheFilter !== 'all') {
+    const denom = '(input_tokens + cache_read_tokens + cache_write_tokens)';
+    whereFiltered.push(`${denom} > 0`);
+    if (cacheFilter === 'hot') {
+      whereFiltered.push(`cache_read_tokens * 100 >= ${denom} * 90`);
+    } else if (cacheFilter === 'warm') {
+      whereFiltered.push(`cache_read_tokens * 100 >= ${denom} * 50`);
+      whereFiltered.push(`cache_read_tokens * 100 < ${denom} * 90`);
+    } else if (cacheFilter === 'miss') {
+      whereFiltered.push(`cache_read_tokens * 100 < ${denom} * 50`);
+    }
+  }
+
+  const whereSql = whereFiltered.length > 0 ? `WHERE ${whereFiltered.join(' AND ')}` : '';
+  const agg = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS requests,
+         COALESCE(SUM(input_tokens), 0) AS input_tokens,
+         COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+         COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+         COALESCE(SUM(output_tokens), 0) AS output_tokens,
+         COALESCE(SUM(cost_usd), 0) AS cost_usd,
+         COALESCE(SUM(CASE WHEN pricing_source IN ('official', 'override') THEN input_tokens + cache_read_tokens + cache_write_tokens + output_tokens ELSE 0 END), 0) AS priced_tokens,
+         COALESCE(SUM(CASE WHEN pricing_source = 'fallback' THEN input_tokens + cache_read_tokens + cache_write_tokens + output_tokens ELSE 0 END), 0) AS fallback_tokens,
+         COALESCE(SUM(CASE WHEN pricing_source = 'override' THEN input_tokens + cache_read_tokens + cache_write_tokens + output_tokens ELSE 0 END), 0) AS override_tokens,
+         AVG(CASE WHEN ttft_ms IS NOT NULL THEN ttft_ms END) AS avg_ttft_ms,
+         COALESCE(SUM(CASE WHEN rate_status = 'ok' AND streaming_ms > 0 THEN response_output_tokens ELSE 0 END), 0) AS elig_resp_tokens,
+         COALESCE(SUM(CASE WHEN rate_status = 'ok' AND streaming_ms > 0 THEN streaming_ms ELSE 0 END), 0) AS elig_stream_ms
+       FROM request_log ${whereSql}`,
+    )
+    .get(...filterParams);
+
+  const total = Number(agg?.requests || 0);
+  const inputTokens = Number(agg?.input_tokens || 0);
+  const cacheReadTokens = Number(agg?.cache_read_tokens || 0);
+  const cacheWriteTokens = Number(agg?.cache_write_tokens || 0);
+  const outputTokens = Number(agg?.output_tokens || 0);
+  const promptTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
+  const eligStreamMs = Number(agg?.elig_stream_ms || 0);
+  const summary = {
+    requests: total,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    cacheHitRate: promptTotal > 0 ? round1((cacheReadTokens / promptTotal) * 100) : null,
+    costUsd: Math.round(Number(agg?.cost_usd || 0) * 10_000) / 10_000,
+    pricedTokens: Number(agg?.priced_tokens || 0),
+    fallbackTokens: Number(agg?.fallback_tokens || 0),
+    overrideTokens: Number(agg?.override_tokens || 0),
+    avgTtftMs:
+      agg?.avg_ttft_ms !== null && agg?.avg_ttft_ms !== undefined
+        ? round1(Number(agg.avg_ttft_ms))
+        : null,
+    avgTps:
+      eligStreamMs > 0 ? round1(Number(agg?.elig_resp_tokens || 0) / (eligStreamMs / 1000)) : null,
+  };
+
+  const offset = (page - 1) * pageSize;
+  const pageRows = db
+    .prepare(
+      `SELECT * FROM request_log ${whereSql}
+       ORDER BY created_ms DESC, step_index DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...filterParams, pageSize, offset)
+    .map(mapDbRequestRow);
+
+  const whereModelSql = whereBase.length > 0 ? `WHERE ${whereBase.join(' AND ')}` : '';
+  const modelRows = db
+    .prepare(`SELECT DISTINCT model FROM request_log ${whereModelSql} ORDER BY model ASC`)
+    .all(...whereParams);
+  const availableModels = buildModelOptions(modelRows.map((m) => m.model));
+
+  return {
+    rows: pageRows,
+    total,
+    page,
+    pageSize,
+    summary,
+    availableModels,
   };
 }
 
@@ -1852,6 +2315,9 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         quotaOverride: context.quotaOverride || null,
         signal: context.signal || null,
       });
+
+    case 'requestLog.query':
+      return queryRequestLog(params, { ...context, store });
 
     case 'session.detail':
       return buildSessionDetail(params.conversationId || context.conversationId, {

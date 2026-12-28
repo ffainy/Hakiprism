@@ -535,3 +535,59 @@ export interface QuotaSummaryData {
   fetchedAt?: string;
   groups: QuotaGroupData[];
 }
+
+export type RequestCacheTier = 'hot' | 'warm' | 'miss';
+
+export interface RequestLogRow {
+  conversationId: string;
+  stepIndex: number;
+  source: 'desktop' | 'cli';
+  turn: number;
+  createdMs: number;
+  model: string;
+  modelDisplayName: string;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  thinkingOutputTokens: number;
+  responseOutputTokens: number;
+  cacheHitRate: number | null;
+  cacheTier: RequestCacheTier | null;
+  ttftMs: number | null;
+  streamingMs: number | null;
+  totalMs: number | null;
+  totalMsEstimated?: boolean;
+  overallTps: number | null;
+  streamingTps: number | null;
+  rateStatus: string;
+  rateReasons?: string[];
+  costUsd: number;
+  pricingSource: string;
+  retryCount: number;
+  errorKind: string;
+}
+
+export interface RequestLogSummary {
+  requests: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  cacheHitRate: number | null;
+  costUsd: number;
+  pricedTokens: number;
+  fallbackTokens: number;
+  overrideTokens: number;
+  avgTtftMs: number | null;
+  avgTps: number | null;
+}
+
+export interface RequestLogResponse {
+  rows: RequestLogRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: RequestLogSummary;
+  availableModels: Array<{ model: string; displayName: string }>;
+}

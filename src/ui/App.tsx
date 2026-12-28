@@ -12,6 +12,7 @@ export function PrismApp({ transport }: PrismAppProps) {
   const { t, setLocale, nextLocale } = useI18n();
   const [tState, setTState] = useState<TransportState>(() => transport.getState());
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [pendingJumpStep, setPendingJumpStep] = useState<number | null>(null);
 
   useEffect(() => {
     const unsub = transport.subscribe((next) => {
@@ -32,10 +33,12 @@ export function PrismApp({ transport }: PrismAppProps) {
       const msg = event.data;
       if (!msg || typeof msg !== 'object' || msg.type !== 'hakiaura-prism-navigate') return;
       if (msg.view === 'overview') {
+        setPendingJumpStep(null);
         setActiveConvId(null);
       } else if (msg.view === 'session') {
         const rawCid = typeof msg.conversationId === 'string' ? msg.conversationId.trim() : '';
         const safeCid = /^[a-zA-Z0-9._-]{4,128}$/.test(rawCid) ? rawCid : null;
+        setPendingJumpStep(null);
         setActiveConvId(safeCid || transport.getState().conversationId || null);
       }
     };
@@ -101,13 +104,23 @@ export function PrismApp({ transport }: PrismAppProps) {
           <SessionDashboard
             transport={transport}
             conversationId={activeConvId}
-            onBackToOverview={() => setActiveConvId(null)}
-            onSelectConversation={(id) => setActiveConvId(id)}
+            initialStepIndex={pendingJumpStep}
+            onBackToOverview={() => {
+              setPendingJumpStep(null);
+              setActiveConvId(null);
+            }}
+            onSelectConversation={(id) => {
+              setPendingJumpStep(null);
+              setActiveConvId(id);
+            }}
           />
         ) : (
           <OverviewDashboard
             transport={transport}
-            onSelectSession={(id) => setActiveConvId(id)}
+            onSelectSession={(id, stepIndex) => {
+              setPendingJumpStep(typeof stepIndex === 'number' ? stepIndex : null);
+              setActiveConvId(id);
+            }}
           />
         )
       ) : (

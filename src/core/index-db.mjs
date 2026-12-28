@@ -17,9 +17,99 @@ import {
   summarizeTranscriptFile,
 } from './transcript.mjs';
 
-export const INDEX_SCHEMA_VERSION = 5;
+export const INDEX_SCHEMA_VERSION = 6;
 const LRU_MAX_ENTRIES = 3;
 const LRU_IDLE_MS = 5 * 60_000;
+const REQUEST_LOG_PER_SESSION_CAP = 1000;
+
+const REQUEST_LOG_DDL = `
+  CREATE TABLE IF NOT EXISTS request_log (
+    conversation_id TEXT NOT NULL,
+    step_index INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'desktop',
+    turn INTEGER NOT NULL DEFAULT 0,
+    created_ms INTEGER NOT NULL DEFAULT 0,
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    thinking_output_tokens INTEGER NOT NULL DEFAULT 0,
+    response_output_tokens INTEGER NOT NULL DEFAULT 0,
+    context_total INTEGER NOT NULL DEFAULT 0,
+    max_context_tokens INTEGER NOT NULL DEFAULT 0,
+    ttft_ms INTEGER,
+    streaming_ms INTEGER,
+    total_ms INTEGER,
+    tps REAL,
+    rate_status TEXT NOT NULL DEFAULT '',
+    rate_reasons_json TEXT NOT NULL DEFAULT '[]',
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    error_kind TEXT NOT NULL DEFAULT '',
+    cost_usd REAL NOT NULL DEFAULT 0,
+    pricing_source TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (conversation_id, step_index)
+  );
+  CREATE INDEX IF NOT EXISTS idx_request_log_created ON request_log(created_ms DESC);
+  CREATE INDEX IF NOT EXISTS idx_request_log_model ON request_log(model, created_ms DESC);
+`;
+
+function writeRequestRows(db, conversationId, requests, { source = 'desktop', fullReplace = false } = {}) {
+  if (!Array.isArray(requests) && !fullReplace) return;
+  const delStmt = db.prepare('DELETE FROM request_log WHERE conversation_id = ?');
+  if (fullReplace) {
+    delStmt.run(conversationId);
+  }
+  const list = Array.isArray(requests) ? requests : [];
+  if (list.length > 0) {
+    const insertStmt = db.prepare(`
+      INSERT OR REPLACE INTO request_log (
+        conversation_id, step_index, source, turn, created_ms, model,
+        input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+        thinking_output_tokens, response_output_tokens, context_total, max_context_tokens,
+        ttft_ms, streaming_ms, total_ms, tps, rate_status, rate_reasons_json,
+        retry_count, error_kind, cost_usd, pricing_source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const rec of list) {
+      if (!rec || !Number.isInteger(rec.stepIndex)) continue;
+      insertStmt.run(
+        conversationId,
+        rec.stepIndex,
+        source || rec.source || 'desktop',
+        rec.turn || 0,
+        rec.createdMs || 0,
+        rec.model || 'unknown',
+        rec.inputTokens || 0,
+        rec.cacheReadTokens || 0,
+        rec.cacheWriteTokens || 0,
+        rec.outputTokens || 0,
+        rec.thinkingOutputTokens || 0,
+        rec.responseOutputTokens || 0,
+        rec.contextTotal || 0,
+        rec.maxContextTokens || 0,
+        rec.ttftMs ?? null,
+        rec.streamingMs ?? null,
+        rec.totalMs ?? null,
+        rec.tps ?? null,
+        rec.rateStatus || 'missing',
+        JSON.stringify(Array.isArray(rec.rateReasons) ? rec.rateReasons : []),
+        rec.retryCount || 0,
+        rec.errorKind || '',
+        rec.costUsd || 0,
+        rec.pricingSource || '',
+      );
+    }
+  }
+  const capStmt = db.prepare(`
+    DELETE FROM request_log
+    WHERE conversation_id = ?
+      AND step_index NOT IN (
+        SELECT step_index FROM request_log WHERE conversation_id = ? ORDER BY step_index DESC LIMIT ?
+      )
+  `);
+  capStmt.run(conversationId, conversationId, REQUEST_LOG_PER_SESSION_CAP);
+}
 
 export class HakiprismIndexStore {
   #dbPath;
@@ -54,6 +144,7 @@ export class HakiprismIndexStore {
         summary_json TEXT NOT NULL
       );
     `);
+    db.exec(REQUEST_LOG_DDL);
 
     // Upgrade legacy schema_version in-place inside BEGIN IMMEDIATE to prevent Windows EBUSY
     // and serialize concurrent Sidecar + MCP App openers without unlinking the DB file.
@@ -75,6 +166,7 @@ export class HakiprismIndexStore {
               summary_json TEXT NOT NULL
             );
           `);
+          db.exec(REQUEST_LOG_DDL);
           db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(
             String(INDEX_SCHEMA_VERSION),
           );
@@ -153,6 +245,7 @@ export class HakiprismIndexStore {
       }
 
       const pendingUpserts = [];
+      const pendingRequestWrites = [];
       const now = Date.now();
 
       for (const entry of dirs) {
@@ -213,12 +306,18 @@ export class HakiprismIndexStore {
             JSON.stringify(streamed.anchors),
             JSON.stringify(streamed.summary),
           ]);
+          pendingRequestWrites.push({
+            convId,
+            source: 'desktop',
+            fullReplace: !streamed.incremental,
+            requests: streamed.requestDelta || [],
+          });
           reindexed += 1;
           if (streamed.incremental) incrementalAppended += 1;
         }
       }
 
-      if (pendingUpserts.length > 0) {
+      if (pendingUpserts.length > 0 || pendingRequestWrites.length > 0) {
         const upsertStmt = db.prepare(`
           INSERT OR REPLACE INTO session_index
             (conversation_id, mtime_ms, size_bytes, indexed_at, last_byte_offset, anchors_json, summary_json)
@@ -228,6 +327,12 @@ export class HakiprismIndexStore {
         try {
           for (const row of pendingUpserts) {
             upsertStmt.run(...row);
+          }
+          for (const write of pendingRequestWrites) {
+            writeRequestRows(db, write.convId, write.requests, {
+              source: write.source,
+              fullReplace: write.fullReplace,
+            });
           }
           db.exec('COMMIT');
         } catch (err) {
@@ -240,9 +345,13 @@ export class HakiprismIndexStore {
     const staleIds = [...cachedMeta.keys()].filter((id) => !liveIds.has(id));
     if (staleIds.length > 0) {
       const delStmt = db.prepare('DELETE FROM session_index WHERE conversation_id = ?');
+      const delReqStmt = db.prepare('DELETE FROM request_log WHERE conversation_id = ?');
       db.exec('BEGIN');
       try {
-        for (const id of staleIds) delStmt.run(id);
+        for (const id of staleIds) {
+          delStmt.run(id);
+          delReqStmt.run(id);
+        }
         db.exec('COMMIT');
       } catch {
         db.exec('ROLLBACK');
@@ -298,6 +407,7 @@ export class HakiprismIndexStore {
       `);
 
       const pendingUpserts = [];
+      const pendingRequestWrites = [];
       const now = Date.now();
 
       for (const entry of dirs) {
@@ -329,19 +439,32 @@ export class HakiprismIndexStore {
           }
         }
 
-        const summary = summarizeTranscriptFile(tp);
-        if (summary) {
+        const rawSummary = summarizeTranscriptFile(tp);
+        if (rawSummary) {
+          const { requests = [], ...summary } = rawSummary;
           rollups.set(convId, summary);
           pendingUpserts.push([convId, mtimeMs, sizeBytes, now, JSON.stringify(summary)]);
+          pendingRequestWrites.push({
+            convId,
+            source: 'desktop',
+            fullReplace: true,
+            requests,
+          });
           reindexed += 1;
         }
       }
 
-      if (pendingUpserts.length > 0) {
+      if (pendingUpserts.length > 0 || pendingRequestWrites.length > 0) {
         db.exec('BEGIN');
         try {
           for (const row of pendingUpserts) {
             upsertStmt.run(...row);
+          }
+          for (const write of pendingRequestWrites) {
+            writeRequestRows(db, write.convId, write.requests, {
+              source: write.source,
+              fullReplace: write.fullReplace,
+            });
           }
           db.exec('COMMIT');
         } catch (err) {
@@ -354,9 +477,13 @@ export class HakiprismIndexStore {
     const staleIds = [...cachedMeta.keys()].filter((id) => !liveIds.has(id));
     if (staleIds.length > 0) {
       const delStmt = db.prepare('DELETE FROM session_index WHERE conversation_id = ?');
+      const delReqStmt = db.prepare('DELETE FROM request_log WHERE conversation_id = ?');
       db.exec('BEGIN');
       try {
-        for (const id of staleIds) delStmt.run(id);
+        for (const id of staleIds) {
+          delStmt.run(id);
+          delReqStmt.run(id);
+        }
         db.exec('COMMIT');
       } catch {
         db.exec('ROLLBACK');
@@ -380,6 +507,61 @@ export class HakiprismIndexStore {
       return JSON.parse(row.summary_json);
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Best-effort write-back of Language Server enriched timing & pricing fields
+   * onto existing `request_log` rows for a single conversation so global request
+   * logs can display TTFT / streaming TPS once a session has been inspected.
+   */
+  updateRequestLogTimings(conversationId, rows) {
+    if (!conversationId || !Array.isArray(rows) || rows.length === 0) return;
+    const db = this.#ensureDb();
+    const stmt = db.prepare(`
+      UPDATE request_log SET
+        model = ?, input_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?,
+        output_tokens = ?, thinking_output_tokens = ?, response_output_tokens = ?,
+        context_total = ?, max_context_tokens = ?, ttft_ms = ?, streaming_ms = ?,
+        total_ms = ?, tps = ?, rate_status = ?, rate_reasons_json = ?,
+        retry_count = ?, error_kind = ?, cost_usd = ?, pricing_source = ?
+      WHERE conversation_id = ? AND step_index = ?
+    `);
+    db.exec('BEGIN');
+    try {
+      for (const rec of rows) {
+        if (!rec || !Number.isInteger(rec.stepIndex)) continue;
+        stmt.run(
+          rec.model || 'unknown',
+          rec.inputTokens || 0,
+          rec.cacheReadTokens || 0,
+          rec.cacheWriteTokens || 0,
+          rec.outputTokens || 0,
+          rec.thinkingOutputTokens || 0,
+          rec.responseOutputTokens || 0,
+          rec.contextTotal || 0,
+          rec.maxContextTokens || 0,
+          rec.ttftMs ?? null,
+          rec.streamingMs ?? null,
+          rec.totalMs ?? null,
+          rec.rateStatus === 'ok' && rec.streamingTps > 0 ? rec.streamingTps : null,
+          rec.rateStatus || 'missing',
+          JSON.stringify(Array.isArray(rec.rateReasons) ? rec.rateReasons : []),
+          rec.retryCount || 0,
+          rec.errorKind || '',
+          rec.costUsd || 0,
+          rec.pricingSource || '',
+          conversationId,
+          rec.stepIndex,
+        );
+      }
+      db.exec('COMMIT');
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
     }
   }
 

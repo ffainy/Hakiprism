@@ -355,6 +355,15 @@ export function getPromptBand(promptTokens) {
   return `b${PROMPT_BAND_THRESHOLDS.length}`;
 }
 
+/**
+ * Classifies which pricing tier resolved a model on a given date:
+ * `'official'` when matched against the built-in date-aware price table,
+ * `'fallback'` when falling back to the family default rates.
+ */
+export function getPricingSource(modelName, date = '') {
+  return getModelPriceSpec(modelName, date) ? 'official' : 'fallback';
+}
+
 export function quotaFamily(rawModel) {
   const s = normalizeModelIdentity(rawModel).canonicalKey;
   if (!s || s === 'unknown') return null;

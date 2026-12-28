@@ -84,6 +84,7 @@ pnpm validate    # 等价于 agy plugin validate --strict .
   - **精确的宿主事实**：输入 / 缓存读取 / 缓存写入 / 输出 Token、思考与回复的输出拆分（经本地 LS RPC）、TTFT、仅按回复统计的流式 TPS（异常样本自动隔离）、并行工具墙钟时间并集、退出码、压缩检查点与子代理父子链接。
   - **近似值（`≈`）**：系统提示与消息内部子块的 Token 归因（会与提供方总数对齐），以及等价的 API 参考费用估算。
   - **宿主保留边界**：Antigravity 只在 `conversations/<id>.db` 最新的一行 `gen_metadata` 上保留完整的系统提示与工具 Schema；历史轮次仍可通过 `transcript*.jsonl` 与 LS 元数据查看。
+  - **上下文分母唯一原则**：当前请求宿主回报的 `maxContextTokens` 是窗口压力百分比的唯一分母；模型厂商的上下文上限（如 Gemini 1M、Claude 4.6/5.5 1M 参考标签、GPT-OSS 120B 128K）仅作为独立参考注明，宿主未返回或返回非法值时百分比保持 `—`，绝不拿静态目录冒充分母，切模型后也不沿用旧模型上限。
 
 ---
 

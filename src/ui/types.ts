@@ -26,7 +26,9 @@ export interface TimelinePoint {
   cacheReadTokens: number;
   cacheWriteTokens?: number;
   contextTotal: number;
-  maxContextTokens?: number;
+  maxContextTokens?: number | null;
+  modelReferenceMaxContextTokens?: number | null;
+  modelReferenceLabel?: string | null;
   hasActualUsage?: boolean;
   deltaContext: number;
   outputTokens: number;
@@ -111,10 +113,13 @@ export interface SessionDetailData {
     currentModel: string;
     modelColor: string;
     modelSwitches: Array<{ stepIndex: number; turn: number; from: string; to: string; createdAt: string }>;
-    currentContextTokens: number;
+    currentContextTokens: number | null;
     peakContextTokens: number;
-    maxContextTokens: number;
-    pressurePct: number;
+    maxContextTokens: number | null;
+    maxContextTokensSource?: 'host' | 'unknown';
+    modelReferenceMaxContextTokens?: number | null;
+    modelReferenceLabel?: string | null;
+    pressurePct: number | null;
     postCompaction?: boolean;
     mediaCount: number;
     fileReads: number;
@@ -159,9 +164,12 @@ export interface SessionDetailData {
     timingReasons?: Record<string, number>;
   };
   currentWindow?: {
-    totalTokens: number;
-    maxContextTokens: number;
-    pressurePct: number;
+    totalTokens: number | null;
+    maxContextTokens: number | null;
+    maxContextTokensSource?: 'host' | 'unknown';
+    modelReferenceMaxContextTokens?: number | null;
+    modelReferenceLabel?: string | null;
+    pressurePct: number | null;
     bands: ContextBands;
     source?: 'host' | 'estimate';
     hostGroups?: Array<{ id: string; name: string; tokens: number }> | null;
@@ -441,7 +449,11 @@ export interface OverviewSessionCard {
   errors: number;
   subagentCount: number;
   peakContext: number;
-  maxContextTokens: number;
+  maxContextTokens: number | null;
+  maxContextTokensSource?: 'host' | 'unknown';
+  modelReferenceMaxContextTokens?: number | null;
+  modelReferenceLabel?: string | null;
+  peakContextPct?: number | null;
   inputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens?: number;

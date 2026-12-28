@@ -1059,7 +1059,10 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         ) : (
           <div class="hp-card-wall">
             {(data?.sessions || []).map((s) => {
-              const peakPct = Math.min(100, Math.round((s.peakContext / Math.max(1, s.maxContextTokens)) * 100));
+              const peakPct =
+                s.peakContextPct !== null && s.peakContextPct !== undefined
+                  ? Math.min(100, s.peakContextPct)
+                  : null;
               return (
                 <button
                   key={s.conversationId}
@@ -1091,20 +1094,38 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                         : t('sessions.cacheNa')}
                     </span>
                     <span>{t('sessions.turnsTools', { turns: s.turns, tools: s.toolCalls })}</span>
+                    {peakPct === null && (
+                      <span class="hp-dim">
+                        {t('sessions.peakOnly', { tokens: fmtTokens(s.peakContext) })}
+                      </span>
+                    )}
                   </div>
                   <div
                     class="hp-bar-bg"
-                    title={t('sessions.peakTooltip', {
-                      tokens: fmtTokens(s.peakContext),
-                      pct: peakPct,
-                    })}
+                    title={
+                      peakPct !== null
+                        ? t('sessions.peakTooltip', {
+                            tokens: fmtTokens(s.peakContext),
+                            pct: peakPct,
+                          })
+                        : t('sessions.peakTooltipTokensOnly', {
+                            tokens: fmtTokens(s.peakContext),
+                          })
+                    }
                   >
-                    <span
-                      style={{
-                        width: `${Math.max(2, peakPct)}%`,
-                        background: peakPct >= 80 ? 'var(--hp-err)' : peakPct >= 60 ? 'var(--hp-warn)' : 'var(--hp-accent)',
-                      }}
-                    />
+                    {peakPct !== null && (
+                      <span
+                        style={{
+                          width: `${Math.max(2, peakPct)}%`,
+                          background:
+                            peakPct >= 80
+                              ? 'var(--hp-err)'
+                              : peakPct >= 60
+                                ? 'var(--hp-warn)'
+                                : 'var(--hp-accent)',
+                        }}
+                      />
+                    )}
                   </div>
                 </button>
               );

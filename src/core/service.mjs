@@ -10,6 +10,7 @@ import { buildSessionFleet, computeDelegatedTaskTotals, extractActivity } from '
 import { buildSessionAlerts } from './alerts.mjs';
 import { computeCacheHealth } from './cache-health.mjs';
 import { syncCliUsageIndex } from './cli-usage.mjs';
+import { modelContextReference } from './context-ref.mjs';
 import { sharedIndexStore } from './index-db.mjs';
 import {
   fetchGeneratorMetadata,
@@ -546,6 +547,11 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
 
     const childCount = (summaries.childrenByParent.get(convId) || []).length;
     const modelInfo = classifyModel(rollup.lastModel);
+    const rollupModelRef = modelContextReference(rollup.lastModel);
+    const hostMaxCtx =
+      typeof rollup.hostMaxContextTokens === 'number' && rollup.hostMaxContextTokens > 0
+        ? rollup.hostMaxContextTokens
+        : null;
     const cacheDenom = rangeInput + rangeCache + rangeCacheWrite;
 
     sessionCards.push({
@@ -568,7 +574,14 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
       errors: sessionErrors,
       subagentCount: childCount,
       peakContext: rollup.peakContext,
-      maxContextTokens: modelInfo.maxContextTokens,
+      maxContextTokens: hostMaxCtx,
+      maxContextTokensSource: hostMaxCtx !== null ? 'host' : 'unknown',
+      modelReferenceMaxContextTokens: rollupModelRef?.tokens ?? null,
+      modelReferenceLabel: rollupModelRef?.label ?? null,
+      peakContextPct:
+        hostMaxCtx !== null && hostMaxCtx > 0
+          ? Math.round((rollup.peakContext / hostMaxCtx) * 1000) / 10
+          : null,
       inputTokens: rangeInput,
       cacheReadTokens: rangeCache,
       cacheWriteTokens: rangeCacheWrite,
@@ -871,9 +884,17 @@ async function buildSessionDetail(
 
       const modelSlug = s.model || lsCall?.model || parsed.lastModel || 'unknown';
       const modelInfo = classifyModel(modelSlug);
-      // Always track the CURRENT request's active window capacity (never retain a larger prior model's limit)
-      const stepMaxContextTokens =
-        lsCall?.maxContextTokens > 0 ? lsCall.maxContextTokens : modelInfo.maxContextTokens;
+      // Host-reported window capacity only; static catalog is reference-only and never substituted here.
+      const lsHostMax =
+        typeof lsCall?.maxContextTokens === 'number' && lsCall.maxContextTokens > 0
+          ? lsCall.maxContextTokens
+          : null;
+      const stepRawHostMax =
+        typeof s.maxContextTokens === 'number' && s.maxContextTokens > 0
+          ? s.maxContextTokens
+          : null;
+      const stepHostMaxContextTokens = lsHostMax ?? stepRawHostMax;
+      const stepModelRef = modelContextReference(modelSlug);
 
       let thinkTok = 0;
       let respTok = 0;
@@ -1019,7 +1040,9 @@ async function buildSessionDetail(
         cacheReadTokens: cacheTok,
         cacheWriteTokens: cacheWriteTok,
         contextTotal,
-        maxContextTokens: stepMaxContextTokens,
+        maxContextTokens: stepHostMaxContextTokens,
+        modelReferenceMaxContextTokens: stepModelRef?.tokens ?? null,
+        modelReferenceLabel: stepModelRef?.label ?? null,
         hasActualUsage,
         deltaContext,
         outputTokens: outTok,
@@ -1139,13 +1162,23 @@ async function buildSessionDetail(
 
   const currentContextTokens = usePostCompactionHost
     ? hostContextUsage.usedTokens
-    : activeContextPoint?.contextTotal || (hasHostUsage ? hostContextUsage.usedTokens : 0);
+    : activeContextPoint && (activeContextPoint.hasActualUsage || activeContextPoint.contextTotal > 0)
+      ? activeContextPoint.contextTotal
+      : hasHostUsage
+        ? hostContextUsage.usedTokens
+        : null;
   const finalMaxCtx =
-    (usePostCompactionHost && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : 0) ||
-    activeContextPoint?.maxContextTokens ||
-    (hasHostUsage && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : 0) ||
-    classifyModel(parsed.lastModel).maxContextTokens;
-  const pressurePct = finalMaxCtx > 0 ? Math.round((currentContextTokens / finalMaxCtx) * 1000) / 10 : 0;
+    (usePostCompactionHost && hostContextUsage.maxTokens > 0 ? hostContextUsage.maxTokens : null) ??
+    (activeContextPoint?.maxContextTokens > 0 ? activeContextPoint.maxContextTokens : null) ??
+    (hasHostUsage && hostContextUsage.maxTokens > 0 ? hostContextUsage.maxTokens : null) ??
+    null;
+  const pressurePct =
+    finalMaxCtx !== null && finalMaxCtx > 0 && currentContextTokens !== null
+      ? Math.round((currentContextTokens / finalMaxCtx) * 1000) / 10
+      : null;
+  const refModel = activeContextPoint?.model || parsed.lastModel;
+  const modelRef = modelContextReference(refModel);
+  const maxContextTokensSource = finalMaxCtx !== null ? 'host' : 'unknown';
 
   // Map authoritative host tokenGroups into the 6-band structure too so downstream views stay consistent
   let resolvedBands = activeContextPoint?.bands || {
@@ -1178,7 +1211,7 @@ async function buildSessionDetail(
       assistant: mappedAsst,
       toolIo: mappedToolIo,
     };
-  } else if (usePostCompactionHost && currentContextTokens >= 0) {
+  } else if (usePostCompactionHost && currentContextTokens !== null && currentContextTokens >= 0) {
     // Scalar-only host post-compaction frame: rescale existing bands proportionally to the compacted total
     const bandSum = Object.values(resolvedBands).reduce((a, b) => a + b, 0);
     const ratio = bandSum > 0 ? currentContextTokens / bandSum : 0;
@@ -1254,6 +1287,9 @@ async function buildSessionDetail(
       currentContextTokens,
       peakContextTokens: peakContext,
       maxContextTokens: finalMaxCtx,
+      maxContextTokensSource,
+      modelReferenceMaxContextTokens: modelRef?.tokens ?? null,
+      modelReferenceLabel: modelRef?.label ?? null,
       pressurePct,
       postCompaction: usePostCompactionHost,
       mediaCount,
@@ -1301,13 +1337,19 @@ async function buildSessionDetail(
     currentWindow: {
       totalTokens: hasHostUsage ? hostContextUsage.usedTokens : currentContextTokens,
       maxContextTokens:
-        hasHostUsage && hostContextUsage.maxTokens ? hostContextUsage.maxTokens : finalMaxCtx,
-      pressurePct:
-        hasHostUsage && (hostContextUsage.maxTokens || finalMaxCtx) > 0
-          ? Math.round(
-              (hostContextUsage.usedTokens / (hostContextUsage.maxTokens || finalMaxCtx)) * 1000,
-            ) / 10
-          : pressurePct,
+        hasHostUsage && hostContextUsage.maxTokens > 0 ? hostContextUsage.maxTokens : finalMaxCtx,
+      maxContextTokensSource:
+        (hasHostUsage && hostContextUsage.maxTokens > 0) || finalMaxCtx !== null ? 'host' : 'unknown',
+      modelReferenceMaxContextTokens: modelRef?.tokens ?? null,
+      modelReferenceLabel: modelRef?.label ?? null,
+      pressurePct: (() => {
+        const winMax =
+          hasHostUsage && hostContextUsage.maxTokens > 0 ? hostContextUsage.maxTokens : finalMaxCtx;
+        const winUsed = hasHostUsage ? hostContextUsage.usedTokens : currentContextTokens;
+        return winMax !== null && winMax > 0 && winUsed !== null
+          ? Math.round((winUsed / winMax) * 1000) / 10
+          : null;
+      })(),
       bands: resolvedBands,
       source: hasHostGroups ? 'host' : 'estimate',
       hostGroups: hasHostGroups ? hostContextUsage.groups : null,
@@ -2641,6 +2683,9 @@ async function buildHudSnapshot(params = {}, context = {}) {
       usedTokens: detail.currentWindow.totalTokens,
       maxTokens: detail.currentWindow.maxContextTokens,
       pressurePct: detail.currentWindow.pressurePct,
+      maxTokensSource: detail.contextStats.maxContextTokensSource || 'unknown',
+      modelReferenceMaxContextTokens: detail.contextStats.modelReferenceMaxContextTokens ?? null,
+      modelReferenceLabel: detail.contextStats.modelReferenceLabel ?? null,
       source: detail.currentWindow.source,
       postCompaction: Boolean(detail.contextStats.postCompaction),
       approximate: detail.currentWindow.approximate,

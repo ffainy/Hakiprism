@@ -310,6 +310,8 @@ function createRollupState(base = null) {
       lastModel: String(base.lastModel || ''),
       totalCostUsd: Number(base.totalCostUsd || 0),
       maxStepIndex: Number.isInteger(base.maxStepIndex) ? base.maxStepIndex : -1,
+      hostMaxContextTokens: Number(base.hostMaxContextTokens || 0),
+      hostMaxContextModel: String(base.hostMaxContextModel || ''),
       requests: [],
       source: 'desktop',
     };
@@ -338,6 +340,8 @@ function createRollupState(base = null) {
     lastModel: '',
     totalCostUsd: 0,
     maxStepIndex: -1,
+    hostMaxContextTokens: 0,
+    hostMaxContextModel: '',
     requests: [],
     source: 'desktop',
   };
@@ -411,6 +415,16 @@ function foldTranscriptRow(state, obj) {
 
     const model = String(obj.model || 'unknown').trim() || 'unknown';
     state.lastModel = model;
+    const rawHostMax = Number(
+      obj.max_context_tokens ??
+        obj.maxContextTokens ??
+        obj.context_window_metadata?.maxContextTokens ??
+        0,
+    );
+    if (Number.isFinite(rawHostMax) && rawHostMax > 0) {
+      state.hostMaxContextTokens = Math.round(rawHostMax);
+      state.hostMaxContextModel = model;
+    }
     const cost = estimateCostUsd(model, {
       inputTokens: inTok,
       cacheReadTokens: cacheTok,
@@ -531,6 +545,8 @@ function finalizeRollupState(state, stat) {
     errorCount: state.errorCount,
     activeMs: state.activeMs,
     lastModel: state.lastModel,
+    hostMaxContextTokens: state.hostMaxContextTokens || 0,
+    hostMaxContextModel: state.hostMaxContextModel || '',
     peakContext: state.peakContext,
     totalInputTokens: state.totalInputTokens,
     totalCacheReadTokens: state.totalCacheReadTokens,

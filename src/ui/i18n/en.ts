@@ -161,6 +161,8 @@ export const en = {
   'sessions.cacheNa': 'cache n/a',
   'sessions.turnsTools': '{turns}t / {tools} tools',
   'sessions.peakTooltip': 'Peak context: {tokens} ({pct}%)',
+  'sessions.peakTooltipTokensOnly': 'Peak context: {tokens} (host window limit unavailable)',
+  'sessions.peakOnly': 'Peak {tokens}',
 
   // Session dashboard shell
   'tabs.timeline': 'Cockpit & Timeline',
@@ -183,6 +185,10 @@ export const en = {
   // Session stats
   'stats.context.title': 'Context Stats',
   'stats.context.windowPct': '{pct}% window',
+  'stats.context.windowUnknown': 'Window unknown',
+  'stats.context.windowUnknownTooltip': 'Host did not return the current context window limit',
+  'stats.context.refNote': 'ref {label}',
+  'stats.context.refTooltip': 'Provider reference only (not used as the denominator)',
   'stats.context.postCompact': 'Post-compact',
   'stats.context.turnsCalls': 'Turns / Model Calls',
   'stats.context.turnsCallsValue': '{turns} turns · {calls} calls',
@@ -229,6 +235,7 @@ export const en = {
   'stats.prism.postCompact': '≈ Post-compact · {tokens} tok',
   'stats.prism.estimate': '≈ aligned to {tokens} tok',
   'stats.prism.ofWindow': '% of {tokens}',
+  'stats.prism.ofWindowUnknown': '% of host window',
   'stats.prism.mix100': '100% Mix',
   'stats.prism.tooltip': '{label}: {approx}{tokens} tok ({pct}%)',
   'stats.prism.caution': '70% context caution',

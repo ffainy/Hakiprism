@@ -96,13 +96,22 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
   const pctTool = (time.toolTotalMs / timeTotal) * 100;
   const pctGap = Math.max(0, 100 - pctTtft - pctStream - pctTool);
 
+  const winMax = win.maxContextTokens;
+  const winUsed = win.totalTokens;
+  const winTotal = winUsed ?? 0;
   const barBase =
     fillMode === 'window'
-      ? Math.max(win.maxContextTokens, win.totalTokens, 1)
-      : Math.max(win.totalTokens, 1);
+      ? Math.max(winMax !== null && winMax !== undefined ? winMax : winTotal || 1, winTotal, 1)
+      : Math.max(winTotal, 1);
 
   const pressureTone =
-    win.pressurePct >= 85 ? 'err' : win.pressurePct >= 65 ? 'warn' : 'ok';
+    win.pressurePct === null || win.pressurePct === undefined
+      ? ''
+      : win.pressurePct >= 85
+        ? 'err'
+        : win.pressurePct >= 65
+          ? 'warn'
+          : 'ok';
   const cacheHealth = data.cacheHealth;
   const cacheHealthTooltip = cacheHealth
     ? t('cache.health.tooltip', {
@@ -122,18 +131,38 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         <section class="hp-card">
           <div class="hp-card-head">
             <h2>{t('stats.context.title')}</h2>
-            <span class={`hp-pill tone-${pressureTone}`}>
+            <span
+              class={`hp-pill ${pressureTone ? `tone-${pressureTone}` : ''}`}
+              title={
+                ctx.maxContextTokens === null
+                  ? t('stats.context.windowUnknownTooltip')
+                  : undefined
+              }
+            >
               {ctx.postCompaction ? '≈ ' : ''}
-              {t('stats.context.windowPct', { pct: win.pressurePct })}
+              {win.pressurePct !== null && win.pressurePct !== undefined
+                ? t('stats.context.windowPct', { pct: win.pressurePct })
+                : t('stats.context.windowUnknown')}
             </span>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">
               {ctx.postCompaction ? '≈' : ''}
-              {fmtTokens(ctx.currentContextTokens)}
+              {ctx.currentContextTokens !== null && ctx.currentContextTokens !== undefined
+                ? fmtTokens(ctx.currentContextTokens)
+                : '—'}
             </span>
             <span class="hp-stat-sub">
-              / {fmtTokens(ctx.maxContextTokens)}
+              /{' '}
+              {ctx.maxContextTokens !== null && ctx.maxContextTokens !== undefined
+                ? fmtTokens(ctx.maxContextTokens)
+                : '—'}
+              {ctx.modelReferenceLabel && (
+                <span title={t('stats.context.refTooltip')}>
+                  {' '}
+                  · {t('stats.context.refNote', { label: ctx.modelReferenceLabel })}
+                </span>
+              )}
               {ctx.postCompaction ? ` · ${t('stats.context.postCompact')}` : ''}
             </span>
           </div>
@@ -428,17 +457,23 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         </section>
       </div>
 
-      {/* Context Prism Bar (Host Exact tokenGroups when available, 6-band heuristic fallback) */}
+        {/* Context Prism Bar (Host Exact tokenGroups when available, 6-band heuristic fallback) */}
       <section class="hp-card hp-prism-card">
         <div class="hp-card-head">
           <h2>
             {t('stats.prism.title')}{' '}
             <span class="hp-approx-tag">
               {win.postCompaction
-                ? t('stats.prism.postCompact', { tokens: fmtTokens(win.totalTokens) })
+                ? t('stats.prism.postCompact', {
+                    tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
+                  })
                 : win.source === 'host'
-                  ? t('stats.prism.hostExact', { tokens: fmtTokens(win.totalTokens) })
-                  : t('stats.prism.estimate', { tokens: fmtTokens(win.totalTokens) })}
+                  ? t('stats.prism.hostExact', {
+                      tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
+                    })
+                  : t('stats.prism.estimate', {
+                      tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
+                    })}
             </span>
           </h2>
           <div class="hp-seg-group">
@@ -447,7 +482,9 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               class={`hp-seg-btn ${fillMode === 'window' ? 'active' : ''}`}
               onClick={() => setFillMode('window')}
             >
-              {t('stats.prism.ofWindow', { tokens: fmtTokens(win.maxContextTokens) })}
+              {winMax !== null && winMax !== undefined
+                ? t('stats.prism.ofWindow', { tokens: fmtTokens(winMax) })
+                : t('stats.prism.ofWindowUnknown')}
             </button>
             <button
               type="button"
@@ -496,15 +533,15 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
                           approx: seg.exact ? '' : '≈',
                           tokens: fmtTokens(seg.val),
                           pct:
-                            win.totalTokens > 0
-                              ? Math.round((seg.val / win.totalTokens) * 1000) / 10
+                            winTotal > 0
+                              ? Math.round((seg.val / winTotal) * 1000) / 10
                               : 0,
                         })}
                       />
                     );
                   })}
                 </div>
-                {fillMode === 'window' && (
+                {fillMode === 'window' && winMax !== null && winMax !== undefined && (
                   <>
                     <span class="hp-warn-mark" style={{ left: '70%' }} title={t('stats.prism.caution')} />
                     <span class="hp-warn-mark danger" style={{ left: '85%' }} title={t('stats.prism.compaction')} />
@@ -514,7 +551,7 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
 
               <div class="hp-legend">
                 {segments.map((seg) => {
-                  const share = win.totalTokens > 0 ? Math.round((seg.val / win.totalTokens) * 1000) / 10 : 0;
+                  const share = winTotal > 0 ? Math.round((seg.val / winTotal) * 1000) / 10 : 0;
                   return (
                     <span class="hp-legend-item" key={seg.key}>
                       <span class="hp-swatch" style={{ background: seg.color }} />

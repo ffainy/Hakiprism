@@ -272,10 +272,18 @@ export async function handleJsonRpcMessage(msg) {
         const coldRecNote = payload?.cacheHealth?.coldStartRecovered
           ? ', cold-start recovered'
           : '';
-        const summaryText =
+        const curTok = payload?.contextStats?.currentContextTokens;
+        const maxTok = payload?.contextStats?.maxContextTokens;
+        const pressPct = payload?.contextStats?.pressurePct;
+        const ctxPrefix =
           cid && payload?.found && payload?.contextStats && payload?.tokenStats
-            ? `Context: ${payload.contextStats.currentContextTokens.toLocaleString()} / ${payload.contextStats.maxContextTokens.toLocaleString()} tok (${payload.contextStats.pressurePct}%), Cache Hit ${payload.tokenStats.cacheHitRate}%${cacheTierNote}${coldRecNote}, ${payload.contextStats.turns} turns.${alertNote}`
-            : 'Opened Hakiprism inline context view.';
+            ? `Context: ${curTok !== null && curTok !== undefined ? curTok.toLocaleString() : '—'} / ${maxTok !== null && maxTok !== undefined ? maxTok.toLocaleString() : '—'} tok${
+                pressPct !== null && pressPct !== undefined ? ` (${pressPct}%)` : ''
+              }`
+            : null;
+        const summaryText = ctxPrefix
+          ? `${ctxPrefix}, Cache Hit ${payload.tokenStats.cacheHitRate}%${cacheTierNote}${coldRecNote}, ${payload.contextStats.turns} turns.${alertNote}`
+          : 'Opened Hakiprism inline context view.';
         return {
           jsonrpc: '2.0',
           id,

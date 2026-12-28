@@ -84,6 +84,7 @@ You can also run `agy plugin install .` to install it into the local Antigravity
   - **Exact host ground truth**: Input / cache-read / cache-write / output tokens, thinking vs. response output split (via local LS RPC), TTFT, response-only streaming TPS (anomalous samples quarantined), parallel-tool wall-clock union, exit codes, compaction checkpoints, and subagent parent-child links.
   - **Approximate (`≈`)**: Sub-block token attribution inside system prompts and messages (aligned to provider totals) and reference equivalent API cost estimates.
   - **Host retention boundary**: Antigravity retains the full system prompt and tool schema blobs only on the latest `gen_metadata` row of `conversations/<id>.db`; historical turns remain inspectable via `transcript*.jsonl` and LS metadata.
+  - **Single context-denominator rule**: The host-reported `maxContextTokens` for the current request is the sole authoritative denominator for window pressure percentages. Provider window limits (e.g., Gemini 1M, Claude 4.6/5.5 `1M` reference label, GPT-OSS 120B 128K) are shown only as annotations; when the host omits or returns an invalid limit the percentage stays `—`, and switching models never carries over the prior model's limit.
 
 ---
 

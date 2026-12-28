@@ -163,6 +163,8 @@ export const zhCN: Record<TranslationKey, string> = {
   'sessions.cacheNa': '缓存无数据',
   'sessions.turnsTools': '{turns} 轮 / {tools} 个工具',
   'sessions.peakTooltip': '峰值上下文：{tokens}（{pct}%）',
+  'sessions.peakTooltipTokensOnly': '峰值上下文：{tokens}（宿主未返回窗口上限）',
+  'sessions.peakOnly': '峰值 {tokens}',
 
   // Session dashboard shell
   'tabs.timeline': '驾驶舱与时间线',
@@ -185,6 +187,10 @@ export const zhCN: Record<TranslationKey, string> = {
   // Session stats
   'stats.context.title': '上下文统计',
   'stats.context.windowPct': '窗口占用 {pct}%',
+  'stats.context.windowUnknown': '窗口上限未知',
+  'stats.context.windowUnknownTooltip': '宿主未返回当前上下文窗口上限',
+  'stats.context.refNote': '参考 {label}',
+  'stats.context.refTooltip': '仅作厂商参考，不替代宿主分母',
   'stats.context.postCompact': '压缩后估算',
   'stats.context.turnsCalls': '轮次 / 模型调用',
   'stats.context.turnsCallsValue': '{turns} 轮 · {calls} 次调用',
@@ -231,6 +237,7 @@ export const zhCN: Record<TranslationKey, string> = {
   'stats.prism.postCompact': '≈ 压缩后估算 · {tokens} tok',
   'stats.prism.estimate': '≈ 对齐至 {tokens} tok',
   'stats.prism.ofWindow': '占 {tokens} 的 %',
+  'stats.prism.ofWindowUnknown': '占宿主窗口的 %',
   'stats.prism.mix100': '100% 构成',
   'stats.prism.tooltip': '{label}：{approx}{tokens} tok（{pct}%）',
   'stats.prism.caution': '70% 上下文警戒',

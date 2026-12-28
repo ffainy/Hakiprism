@@ -86,6 +86,8 @@ You can also run `agy plugin install .` to install it into the local Antigravity
   - **Host retention boundary**: Antigravity retains the full system prompt and tool schema blobs only on the latest `gen_metadata` row of `conversations/<id>.db`; historical turns remain inspectable via `transcript*.jsonl` and LS metadata.
   - **Single context-denominator rule**: The host-reported `maxContextTokens` for the current request is the sole authoritative denominator for window pressure percentages. Provider window limits (e.g., Gemini 1M, Claude 4.6/5.5 `1M` reference label, GPT-OSS 120B 128K) are shown only as annotations; when the host omits or returns an invalid limit the percentage stays `—`, and switching models never carries over the prior model's limit.
 
+- **Documentation**: metric definitions and boundaries in [docs/METRICS.md](docs/METRICS.md), long-conversation & storage guarantees in [docs/ROBUSTNESS.md](docs/ROBUSTNESS.md), and the `agy` CLI status line adapter in [docs/CLI.md](docs/CLI.md).
+
 ---
 
 ## Credits

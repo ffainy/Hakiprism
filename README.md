@@ -86,6 +86,8 @@ pnpm validate    # 等价于 agy plugin validate --strict .
   - **宿主保留边界**：Antigravity 只在 `conversations/<id>.db` 最新的一行 `gen_metadata` 上保留完整的系统提示与工具 Schema；历史轮次仍可通过 `transcript*.jsonl` 与 LS 元数据查看。
   - **上下文分母唯一原则**：当前请求宿主回报的 `maxContextTokens` 是窗口压力百分比的唯一分母；模型厂商的上下文上限（如 Gemini 1M、Claude 4.6/5.5 1M 参考标签、GPT-OSS 120B 128K）仅作为独立参考注明，宿主未返回或返回非法值时百分比保持 `—`，绝不拿静态目录冒充分母，切模型后也不沿用旧模型上限。
 
+- **文档**：指标口径与边界见 [docs/METRICS.md](docs/METRICS.md)，长对话与存储稳健性见 [docs/ROBUSTNESS.md](docs/ROBUSTNESS.md)，`agy` CLI 状态栏适配器见 [docs/CLI.md](docs/CLI.md)。
+
 ---
 
 ## Credits & 致谢

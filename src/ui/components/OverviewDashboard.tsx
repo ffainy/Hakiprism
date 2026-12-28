@@ -3,6 +3,7 @@ import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
 import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { OverviewData, QuotaSummaryData } from '../types';
+import { PricingSettingsModal } from './PricingSettingsModal';
 import { QuotaCyclePanel } from './QuotaCyclePanel';
 import { RequestLogView } from './RequestLogView';
 
@@ -94,6 +95,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
   const [dailyChartMode, setDailyChartMode] = useState<DailyChartMode>(loadDailyChartMode);
   const [viewMode, setViewMode] = useState<OverviewViewMode>('overview');
   const [showQuotaCycle, setShowQuotaCycle] = useState<boolean>(false);
+  const [showPricingModal, setShowPricingModal] = useState<boolean>(false);
 
   const changeDailyChartMode = (next: DailyChartMode) => {
     setDailyChartMode(next);
@@ -534,9 +536,34 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
             <span class="hp-kpi-sub">{t('kpi.activeDurationSub')}</span>
           </div>
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('kpi.apiRefValue')}</span>
-            <strong class="hp-kpi-val">≈{fmtUsd(kpi.costUsd)}</strong>
-            <span class="hp-kpi-sub">{t('kpi.apiRefValueSub')}</span>
+            <div class="hp-card-head" style={{ marginBottom: '2px' }}>
+              <span class="hp-kpi-label">{t('kpi.apiRefValue')}</span>
+              <button
+                type="button"
+                class="hp-mini-pill"
+                onClick={() => setShowPricingModal(true)}
+              >
+                {t('pricing.open')}
+              </button>
+            </div>
+            <strong
+              class="hp-kpi-val"
+              title={t('pricing.provenanceTooltip', {
+                priced: fmtTokens(kpi.pricedTokens ?? 0),
+                override: fmtTokens(kpi.overrideTokens ?? 0),
+                unpriced: fmtTokens(kpi.unpricedTokens ?? 0),
+              })}
+            >
+              ≈{fmtUsd(kpi.costUsd)}
+            </strong>
+            <span class="hp-kpi-sub">
+              {t('kpi.apiRefValueSub')}
+              {((kpi.overrideTokens || 0) > 0 || (kpi.unpricedTokens || 0) > 0) &&
+                ` · ${t('pricing.compact', {
+                  override: fmtTokens(kpi.overrideTokens ?? 0),
+                  unpriced: fmtTokens(kpi.unpricedTokens ?? 0),
+                })}`}
+            </span>
           </div>
         </div>
       )}
@@ -1085,6 +1112,17 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
           </div>
         )}
       </section>
+
+      {showPricingModal && (
+        <PricingSettingsModal
+          transport={transport}
+          onClose={() => setShowPricingModal(false)}
+          onSaved={() => {
+            void fetchOverview();
+            void fetchQuota(false);
+          }}
+        />
+      )}
     </div>
   );
 }

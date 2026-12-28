@@ -126,6 +126,9 @@ export interface SessionDetailData {
     latestCacheHitRate?: number | null;
     cacheSavedTokens: number;
     costUsd: number;
+    pricedTokens?: number;
+    unpricedTokens?: number;
+    overrideTokens?: number;
   };
   delegatedTotals?: DelegatedTaskTotals | null;
   timingStats?: {
@@ -435,6 +438,9 @@ export interface OverviewSessionCard {
   totalTokens: number;
   cacheHitRate: number | null;
   costUsd: number;
+  pricedTokens?: number;
+  unpricedTokens?: number;
+  overrideTokens?: number;
   activeMs: number;
 }
 
@@ -476,6 +482,9 @@ export interface OverviewData {
     cacheSavedTokens: number;
     activeMs: number;
     costUsd: number;
+    pricedTokens?: number;
+    unpricedTokens?: number;
+    overrideTokens?: number;
     checkpoints: number;
     errors: number;
   };
@@ -661,6 +670,7 @@ export interface RequestLogSummary {
   cacheHitRate: number | null;
   costUsd: number;
   pricedTokens: number;
+  unpricedTokens?: number;
   fallbackTokens: number;
   overrideTokens: number;
   avgTtftMs: number | null;
@@ -674,4 +684,38 @@ export interface RequestLogResponse {
   pageSize: number;
   summary: RequestLogSummary;
   availableModels: Array<{ model: string; displayName: string }>;
+}
+
+export interface PricingRates {
+  input: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  output: number;
+}
+
+export interface PricingOverrideEntry extends PricingRates {
+  cacheRead: number;
+  cacheWrite: number;
+  longAt?: number;
+  long?: PricingRates;
+}
+
+export interface PricingCatalogModel {
+  key: string;
+  canonicalKey: string;
+  displayName: string;
+  family: string;
+  familyColor?: string;
+  rates: PricingRates;
+  source: 'override' | 'official' | 'fallback';
+  longAt?: number | null;
+  long?: PricingRates | null;
+  note?: string | null;
+  schedules?: Array<{ before?: string; from?: string; note: string }>;
+}
+
+export interface PricingCatalogData {
+  overrides: Record<string, PricingOverrideEntry>;
+  models: PricingCatalogModel[];
+  updatedAt: string | null;
 }

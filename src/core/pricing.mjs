@@ -2,10 +2,50 @@
  * Model normalization, Hakiaura element color mapping, context limits,
  * heuristic token estimation, quota family classification, and
  * official reference equivalent API pricing (USD / 1M tokens) with
- * cache-write rates and prompt-length step-up tiers.
+ * cache-write rates, prompt-length step-up tiers, and local rate overrides.
  */
 
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { resolvePluginDataDir } from './paths.mjs';
+
 export const PROMPT_BAND_THRESHOLDS = [100_000, 200_000, 272_000];
+
+const MAX_OVERRIDE_RATE = 10_000;
+const MAX_PRICING_FILE_BYTES = 256 * 1024;
+
+export const KNOWN_PRICING_MODELS = [
+  'gemini-4-neon-high',
+  'gemini-4-hydrogen-high',
+  'gemini-4-carbon-high',
+  'gemini-4-argon-high',
+  'gemini-4-helium-high',
+  'gemini-3-pro-high',
+  'gemini-2.5-pro',
+  'gemini-3.8-flash-high',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'claude-opus-5.5',
+  'claude-sonnet-5.5',
+  'claude-haiku-5.5',
+  'claude-opus-4.6',
+  'claude-sonnet-4.6',
+  'claude-opus-4.5',
+  'claude-haiku-3.5',
+  'gpt-5.4',
+  'gpt-5.4-mini',
+  'gpt-5.4-nano',
+  'gpt-5',
+  'gpt-5-mini',
+  'gpt-oss-120b',
+  'gpt-4.1',
+  'gpt-4o',
+  'o3',
+  'o3-pro',
+  'o4-mini',
+];
 
 export const PLACEHOLDER_ALIASES = new Map([
   ['model_placeholder_m318', 'Gemini 3.8 Flash (High)'],
@@ -355,13 +395,220 @@ export function getPromptBand(promptTokens) {
   return `b${PROMPT_BAND_THRESHOLDS.length}`;
 }
 
+function sanitizeRateEntry(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  let any = false;
+  for (const k of ['input', 'cacheRead', 'cacheWrite', 'output']) {
+    if (raw[k] === undefined || raw[k] === null || raw[k] === '') continue;
+    const n = Number(raw[k]);
+    if (!Number.isFinite(n) || n < 0 || n > MAX_OVERRIDE_RATE) continue;
+    out[k] = n;
+    any = true;
+  }
+  return any ? out : null;
+}
+
+/**
+ * Validates and normalizes raw user pricing overrides, dropping invalid fields
+ * and prototype-pollution keys without throwing.
+ */
+export function sanitizePricingOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of Object.keys(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const cleanKey = String(key).trim().toLowerCase();
+    if (
+      !cleanKey ||
+      cleanKey.length > 128 ||
+      cleanKey === '__proto__' ||
+      cleanKey === 'constructor' ||
+      cleanKey === 'prototype'
+    ) {
+      continue;
+    }
+    const entry = raw[key];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const base = sanitizeRateEntry(entry);
+    if (!base) continue;
+    const cleanEntry = { ...base };
+    if (entry.longAt !== undefined && entry.longAt !== null && entry.longAt !== '') {
+      const la = Number(entry.longAt);
+      if (Number.isInteger(la) && la > 0 && la <= 10_000_000) cleanEntry.longAt = la;
+    }
+    if (entry.long && typeof entry.long === 'object' && !Array.isArray(entry.long)) {
+      const longRates = sanitizeRateEntry(entry.long);
+      if (longRates && cleanEntry.longAt) cleanEntry.long = longRates;
+    }
+    out[cleanKey] = cleanEntry;
+  }
+  return out;
+}
+
+export function getPricingFilePath(dataDir = null) {
+  const dir = dataDir ? String(dataDir) : resolvePluginDataDir();
+  return join(dir, 'pricing.json');
+}
+
+export function loadPricingOverridesWithMeta(dataDir = null) {
+  const file = getPricingFilePath(dataDir);
+  try {
+    if (!existsSync(file)) return { overrides: {}, updatedAt: null };
+    const st = statSync(file);
+    if (!st.isFile() || st.size > MAX_PRICING_FILE_BYTES) {
+      return { overrides: {}, updatedAt: null };
+    }
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    const rawOverrides =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.overrides && typeof parsed.overrides === 'object'
+        ? parsed.overrides
+        : parsed;
+    const updatedAt =
+      parsed && typeof parsed === 'object' && typeof parsed.updatedAt === 'string'
+        ? parsed.updatedAt
+        : new Date(Math.round(st.mtimeMs)).toISOString();
+    return { overrides: sanitizePricingOverrides(rawOverrides), updatedAt };
+  } catch {
+    return { overrides: {}, updatedAt: null };
+  }
+}
+
+export function loadPricingOverrides(dataDir = null) {
+  return loadPricingOverridesWithMeta(dataDir).overrides;
+}
+
+export function savePricingOverrides(dataDir, overrides) {
+  const dir = dataDir ? String(dataDir) : resolvePluginDataDir();
+  mkdirSync(dir, { recursive: true });
+  const clean = sanitizePricingOverrides(overrides);
+  const file = join(dir, 'pricing.json');
+  const updatedAt = new Date().toISOString();
+  const payload = JSON.stringify({ version: 1, updatedAt, overrides: clean }, null, 2);
+  if (Buffer.byteLength(payload, 'utf8') > MAX_PRICING_FILE_BYTES) {
+    const err = new Error('Pricing overrides file exceeds 256 KB limit');
+    err.status = 400;
+    throw err;
+  }
+  const tmpFile = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpFile, payload, 'utf8');
+  try {
+    renameSync(tmpFile, file);
+  } catch (err) {
+    try {
+      unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup errors
+    }
+    throw err;
+  }
+  return { overrides: clean, updatedAt, path: file };
+}
+
+function findOverrideEntry(identity, rawLower, overrides) {
+  if (!overrides || typeof overrides !== 'object') return null;
+  const candidates = [identity.canonicalKey, identity.baseName.toLowerCase(), rawLower].filter(Boolean);
+  for (const c of candidates) {
+    if (Object.prototype.hasOwnProperty.call(overrides, c)) {
+      const entry = overrides[c];
+      if (entry && typeof entry === 'object') return entry;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves effective per-1M-token rates with explicit provenance:
+ * local override (matched by canonicalKey or raw lowercase key) > official
+ * date/tier price table > family default fallback.
+ */
+export function resolveModelPricing(modelName, date = '', overrides = null) {
+  const identity = normalizeModelIdentity(modelName);
+  const rawLower = sanitizeModelString(modelName).toLowerCase();
+  const ov = findOverrideEntry(identity, rawLower, overrides);
+  if (ov) {
+    const rates = {
+      input: ov.input ?? 0,
+      cacheRead: ov.cacheRead ?? ov.input ?? 0,
+      cacheWrite: ov.cacheWrite ?? 0,
+      output: ov.output ?? 0,
+    };
+    return {
+      rates,
+      source: 'override',
+      canonicalKey: identity.canonicalKey,
+      longAt: ov.longAt ?? null,
+      long: ov.long
+        ? {
+            input: ov.long.input ?? rates.input,
+            cacheRead: ov.long.cacheRead ?? rates.cacheRead,
+            cacheWrite: ov.long.cacheWrite ?? 0,
+            output: ov.long.output ?? rates.output,
+          }
+        : null,
+    };
+  }
+  const spec = getModelPriceSpec(modelName, date);
+  if (spec) {
+    return {
+      rates: {
+        input: spec.base[0],
+        cacheRead: spec.base[1],
+        cacheWrite: spec.base[2],
+        output: spec.base[3],
+      },
+      source: 'official',
+      canonicalKey: identity.canonicalKey,
+      longAt: spec.longAt ?? null,
+      long: spec.long
+        ? {
+            input: spec.long[0],
+            cacheRead: spec.long[1],
+            cacheWrite: spec.long[2],
+            output: spec.long[3],
+          }
+        : null,
+    };
+  }
+  const info = classifyModel(modelName);
+  const r = info.rates;
+  return {
+    rates: {
+      input: r.input,
+      cacheRead: r.cacheRead,
+      cacheWrite: r.cacheWrite || 0,
+      output: r.output,
+    },
+    source: 'fallback',
+    canonicalKey: identity.canonicalKey,
+    longAt: null,
+    long: null,
+  };
+}
+
 /**
  * Classifies which pricing tier resolved a model on a given date:
- * `'official'` when matched against the built-in date-aware price table,
- * `'fallback'` when falling back to the family default rates.
+ * `'override'` | `'official'` | `'fallback'`.
  */
-export function getPricingSource(modelName, date = '') {
-  return getModelPriceSpec(modelName, date) ? 'official' : 'fallback';
+export function getPricingSource(modelName, date = '', overrides = null) {
+  return resolveModelPricing(modelName, date, overrides).source;
+}
+
+export function getPricingSchedules(modelName) {
+  const k = normalizeModelIdentity(modelName).canonicalKey;
+  if (/^gemini (?:4 )?(carbon|argon)\b/.test(k)) {
+    return [
+      { before: '2026-12-01', note: 'intro' },
+      { from: '2026-12-01', note: 'standard' },
+    ];
+  }
+  if (/^gemini 3\.[678] flash\b/.test(k)) {
+    return [
+      { before: '2027-01-01', note: 'intro' },
+      { from: '2027-01-01', note: 'standard' },
+    ];
+  }
+  return [];
 }
 
 export function quotaFamily(rawModel) {
@@ -432,7 +679,7 @@ export function classifyModel(rawModel) {
   };
 }
 
-export function estimateCostUsd(
+export function estimateCostWithMeta(
   modelName,
   {
     inputTokens = 0,
@@ -443,34 +690,78 @@ export function estimateCostUsd(
     requests = 1,
     date = '',
   } = {},
+  { overrides = null } = {},
 ) {
   const uncached = Math.max(0, Number(inputTokens) || 0);
   const cacheRead = Math.max(0, Number(cacheReadTokens) || 0);
   const cacheWrite = Math.max(0, Number(cacheWriteTokens) || 0);
   const output = Math.max(0, Number(outputTokens) || 0);
   const totalPrompt =
-    promptTokens !== null && Number.isFinite(Number(promptTokens))
+    promptTokens !== null && promptTokens !== undefined && Number.isFinite(Number(promptTokens))
       ? Math.max(0, Number(promptTokens))
       : uncached + cacheRead + cacheWrite;
+  const reqCount = Math.max(1, Number(requests) || 1);
+  const avgPrompt = totalPrompt / reqCount;
 
-  const spec = getModelPriceSpec(modelName, date);
-  let rate;
-  if (spec) {
-    const reqCount = Math.max(1, Number(requests) || 1);
-    const avgPrompt = totalPrompt / reqCount;
-    rate = spec.long && spec.longAt && avgPrompt > spec.longAt ? spec.long : spec.base;
-  } else {
-    const info = classifyModel(modelName);
-    const r = info.rates;
-    rate = [r.input, r.cacheRead, r.cacheWrite || 0, r.output];
-  }
-
+  const resolved = resolveModelPricing(modelName, date, overrides);
+  const rate =
+    resolved.long && resolved.longAt && avgPrompt > resolved.longAt
+      ? resolved.long
+      : resolved.rates;
   const cost =
-    (uncached / 1_000_000) * rate[0] +
-    (cacheRead / 1_000_000) * rate[1] +
-    (cacheWrite / 1_000_000) * rate[2] +
-    (output / 1_000_000) * rate[3];
-  return Math.round(cost * 10_000) / 10_000;
+    (uncached / 1_000_000) * rate.input +
+    (cacheRead / 1_000_000) * rate.cacheRead +
+    (cacheWrite / 1_000_000) * rate.cacheWrite +
+    (output / 1_000_000) * rate.output;
+  const costUsd = Math.round(cost * 10_000) / 10_000;
+  const totalTokens = uncached + cacheRead + cacheWrite + output;
+  const isPriced = resolved.source === 'official' || resolved.source === 'override';
+  return {
+    costUsd,
+    source: resolved.source,
+    pricedTokens: isPriced ? totalTokens : 0,
+    unpricedTokens: isPriced ? 0 : totalTokens,
+  };
+}
+
+export function estimateCostUsd(modelName, tokenArgs = {}) {
+  return estimateCostWithMeta(modelName, tokenArgs, { date: tokenArgs?.date || '' }).costUsd;
+}
+
+/**
+ * Builds the pricing catalog for UI settings: known official models merged with
+ * local overrides and any custom override keys.
+ */
+export function buildPricingCatalog(overrides = {}, updatedAt = null) {
+  const cleanOverrides = sanitizePricingOverrides(overrides);
+  const keys = [...KNOWN_PRICING_MODELS];
+  for (const k of Object.keys(cleanOverrides)) {
+    if (!keys.includes(k)) keys.push(k);
+  }
+  const models = keys.map((rawKey) => {
+    const identity = normalizeModelIdentity(rawKey);
+    const cls = classifyModel(rawKey);
+    const resolved = resolveModelPricing(rawKey, '', cleanOverrides);
+    const spec = getModelPriceSpec(rawKey, '');
+    return {
+      key: rawKey,
+      canonicalKey: identity.canonicalKey,
+      displayName: identity.displayName,
+      family: cls.id,
+      familyColor: cls.color,
+      rates: resolved.rates,
+      source: resolved.source,
+      longAt: resolved.longAt,
+      long: resolved.long,
+      note: spec?.note || null,
+      schedules: getPricingSchedules(rawKey),
+    };
+  });
+  return {
+    overrides: cleanOverrides,
+    models,
+    updatedAt,
+  };
 }
 
 /**

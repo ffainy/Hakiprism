@@ -392,8 +392,21 @@ export function RequestLogView({
                         <span class="hp-dim"> / </span>
                         {row.streamingTps !== null ? row.streamingTps : '—'}
                       </td>
-                      <td class="hp-mono" title={pricingLabel}>
-                        ≈{fmtUsd(row.costUsd)}
+                      <td class="hp-mono">
+                        <span title={pricingLabel}>≈{fmtUsd(row.costUsd)}</span>
+                        {pricingLabel && (
+                          <span
+                            class={`hp-pill hp-pricing-tag ${
+                              row.pricingSource === 'override'
+                                ? 'tone-ok'
+                                : row.pricingSource === 'fallback'
+                                  ? 'tone-warn'
+                                  : ''
+                            }`}
+                          >
+                            {pricingLabel}
+                          </span>
+                        )}
                       </td>
                       <td>
                         <span class={`hp-pill ${statusTone}`}>{statusLabel}</span>

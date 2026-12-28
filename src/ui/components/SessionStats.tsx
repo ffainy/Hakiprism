@@ -183,7 +183,16 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtTokens(tok.totalTokens)}</span>
-            <span class="hp-stat-sub">{t('stats.token.ref', { usd: fmtUsd(tok.costUsd) })}</span>
+            <span
+              class="hp-stat-sub"
+              title={t('pricing.provenanceTooltip', {
+                priced: fmtTokens(tok.pricedTokens ?? 0),
+                override: fmtTokens(tok.overrideTokens ?? 0),
+                unpriced: fmtTokens(tok.unpricedTokens ?? 0),
+              })}
+            >
+              {t('stats.token.ref', { usd: fmtUsd(tok.costUsd) })}
+            </span>
           </div>
           <dl class="hp-kv-list">
             <div class="hp-kv">

@@ -17,7 +17,18 @@ import {
   fetchUserQuotaSummary,
 } from './ls-client.mjs';
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
-import { classifyModel, estimateCostUsd, getPricingSource, quotaFamily } from './pricing.mjs';
+import {
+  buildPricingCatalog,
+  classifyModel,
+  estimateCostUsd,
+  estimateCostWithMeta,
+  getPricingSource,
+  loadPricingOverrides,
+  loadPricingOverridesWithMeta,
+  quotaFamily,
+  sanitizePricingOverrides,
+  savePricingOverrides,
+} from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
 import { computeCycleWindow, computeQuotaPace, QuotaCalibrationEngine, windowMsForKind } from './quota.mjs';
 import { classifyRates, summarizeRates } from './rate-quality.mjs';
@@ -188,7 +199,8 @@ function getDateCutoff(range) {
   return { minDateKey: null, minMs: 0 };
 }
 
-async function buildOverview(params = {}, store = sharedIndexStore) {
+async function buildOverview(params = {}, store = sharedIndexStore, context = {}) {
+  const pricingOverrides = context.pricingOverrides ?? loadPricingOverrides();
   const range = ['today', '7d', '30d', 'all'].includes(params.range) ? params.range : '30d';
   const filterDate = typeof params.date === 'string' && params.date.trim() ? params.date.trim() : null;
   const filterTool = typeof params.tool === 'string' && params.tool.trim() ? params.tool.trim() : null;
@@ -255,6 +267,9 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
   let kpiToolCalls = 0;
   let kpiActiveMs = 0;
   let kpiCostUsd = 0;
+  let kpiPricedTokens = 0;
+  let kpiUnpricedTokens = 0;
+  let kpiOverrideTokens = 0;
   let kpiCheckpoints = 0;
   let kpiErrors = 0;
 
@@ -293,6 +308,9 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
     let rangeErrors = 0;
     let hasExactDayModels = false;
     let hasExactDayStats = false;
+    let rangePricedTokens = 0;
+    let rangeUnpricedTokens = 0;
+    let rangeOverrideTokens = 0;
     const rangeModels = new Map();
     let matchedDate = false;
 
@@ -309,7 +327,6 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       rangeOutput += b.outputTokens || 0;
       rangeCalls += b.calls || 0;
       rangeTurns += b.turns || 0;
-      rangeCost += b.costUsd || 0;
       if (b.toolCalls !== undefined || b.activeMs !== undefined || b.checkpoints !== undefined || b.errors !== undefined) {
         hasExactDayStats = true;
         rangeToolCalls += b.toolCalls || 0;
@@ -319,7 +336,26 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       }
       if (b.models && typeof b.models === 'object') {
         hasExactDayModels = true;
+        let dayCost = 0;
         for (const [mName, mData] of Object.entries(b.models)) {
+          const mIn = mData.inputTokens || 0;
+          const mCr = mData.cacheReadTokens || 0;
+          const mCw = mData.cacheWriteTokens || 0;
+          const mOut = mData.outputTokens || 0;
+          const costMeta = estimateCostWithMeta(
+            mName,
+            {
+              inputTokens: mIn,
+              cacheReadTokens: mCr,
+              cacheWriteTokens: mCw,
+              outputTokens: mOut,
+            },
+            { date: day, overrides: pricingOverrides },
+          );
+          dayCost += costMeta.costUsd;
+          rangePricedTokens += costMeta.pricedTokens;
+          rangeUnpricedTokens += costMeta.unpricedTokens;
+          if (costMeta.source === 'override') rangeOverrideTokens += mIn + mCr + mCw + mOut;
           const prev = rangeModels.get(mName) || {
             calls: 0,
             inputTokens: 0,
@@ -329,13 +365,16 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
             costUsd: 0,
           };
           prev.calls += mData.calls || 0;
-          prev.inputTokens += mData.inputTokens || 0;
-          prev.cacheReadTokens += mData.cacheReadTokens || 0;
-          prev.cacheWriteTokens += mData.cacheWriteTokens || 0;
-          prev.outputTokens += mData.outputTokens || 0;
-          prev.costUsd = Math.round((prev.costUsd + (mData.costUsd || 0)) * 10_000) / 10_000;
+          prev.inputTokens += mIn;
+          prev.cacheReadTokens += mCr;
+          prev.cacheWriteTokens += mCw;
+          prev.outputTokens += mOut;
+          prev.costUsd = Math.round((prev.costUsd + costMeta.costUsd) * 10_000) / 10_000;
           rangeModels.set(mName, prev);
         }
+        rangeCost += dayCost;
+      } else {
+        rangeCost += b.costUsd || 0;
       }
     }
 
@@ -433,6 +472,29 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
 
     for (const [mName, mData] of modelSourceEntries) {
       const cls = classifyModel(mName);
+      let entryCost = mData.costUsd || 0;
+      if (!hasExactDayModels) {
+        const costMeta = estimateCostWithMeta(
+          mName,
+          {
+            inputTokens: mData.inputTokens || 0,
+            cacheReadTokens: mData.cacheReadTokens || 0,
+            cacheWriteTokens: mData.cacheWriteTokens || 0,
+            outputTokens: mData.outputTokens || 0,
+          },
+          { date: '', overrides: pricingOverrides },
+        );
+        entryCost = costMeta.costUsd;
+        rangePricedTokens += costMeta.pricedTokens;
+        rangeUnpricedTokens += costMeta.unpricedTokens;
+        if (costMeta.source === 'override') {
+          rangeOverrideTokens +=
+            (mData.inputTokens || 0) +
+            (mData.cacheReadTokens || 0) +
+            (mData.cacheWriteTokens || 0) +
+            (mData.outputTokens || 0);
+        }
+      }
       const prev = modelMap.get(mName) || {
         model: mName,
         displayName: cls.displayName,
@@ -451,9 +513,13 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       prev.cacheReadTokens += mData.cacheReadTokens || 0;
       prev.cacheWriteTokens += mData.cacheWriteTokens || 0;
       prev.outputTokens += mData.outputTokens || 0;
-      prev.costUsd = Math.round((prev.costUsd + (mData.costUsd || 0)) * 10_000) / 10_000;
+      prev.costUsd = Math.round((prev.costUsd + entryCost) * 10_000) / 10_000;
       modelMap.set(mName, prev);
     }
+
+    kpiPricedTokens += rangePricedTokens;
+    kpiUnpricedTokens += rangeUnpricedTokens;
+    kpiOverrideTokens += rangeOverrideTokens;
 
     for (const [tName, cnt] of Object.entries(rollup.toolTally || {})) {
       const cls = classifyToolName(tName);
@@ -509,6 +575,9 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       totalTokens: rangeAllTok,
       cacheHitRate: cacheDenom > 0 ? Math.round((rangeCache / cacheDenom) * 1000) / 10 : null,
       costUsd: Math.round(rangeCost * 10_000) / 10_000,
+      pricedTokens: rangePricedTokens,
+      unpricedTokens: rangeUnpricedTokens,
+      overrideTokens: rangeOverrideTokens,
       activeMs: sessionActiveMs,
     });
   }
@@ -560,6 +629,9 @@ async function buildOverview(params = {}, store = sharedIndexStore) {
       cacheSavedTokens: kpiCacheRead,
       activeMs: kpiActiveMs,
       costUsd: Math.round(kpiCostUsd * 10_000) / 10_000,
+      pricedTokens: kpiPricedTokens,
+      unpricedTokens: kpiUnpricedTokens,
+      overrideTokens: kpiOverrideTokens,
       checkpoints: kpiCheckpoints,
       errors: kpiErrors,
     },
@@ -633,6 +705,7 @@ async function buildSessionDetail(
     signal = null,
     firstTokenWaitThresholdSec = 30,
     toolWaitThresholdSec = 60,
+    pricingOverrides = undefined,
   } = {},
 ) {
   const safeId = sanitizeConversationId(conversationId);
@@ -641,6 +714,7 @@ async function buildSessionDetail(
     err.status = 400;
     throw err;
   }
+  const effectivePricingOverrides = pricingOverrides ?? loadPricingOverrides();
 
   const summaries = listConversationSummaries();
   const meta = summaries.byId.get(safeId) || null;
@@ -698,6 +772,9 @@ async function buildSessionDetail(
   let fallbackToolMs = 0;
   const toolIntervals = [];
   let totalCostUsd = 0;
+  let totalPricedTokens = 0;
+  let totalUnpricedTokens = 0;
+  let totalOverrideTokens = 0;
   let peakContext = 0;
   let lastActualPoint = null;
   const ttfts = [];
@@ -855,15 +932,24 @@ async function buildSessionDetail(
       rateSamples.push(sample);
 
       const pointDateKey = s.createdMs > 0 ? localDateKey(s.createdMs) : '';
-      const pointCostUsd = estimateCostUsd(modelSlug, {
-        inputTokens: inTok,
-        cacheReadTokens: cacheTok,
-        cacheWriteTokens: cacheWriteTok,
-        outputTokens: outTok,
-        date: pointDateKey,
-      });
+      const pointCostMeta = estimateCostWithMeta(
+        modelSlug,
+        {
+          inputTokens: inTok,
+          cacheReadTokens: cacheTok,
+          cacheWriteTokens: cacheWriteTok,
+          outputTokens: outTok,
+        },
+        { date: pointDateKey, overrides: effectivePricingOverrides },
+      );
+      const pointCostUsd = pointCostMeta.costUsd;
       totalCostUsd += pointCostUsd;
-      const pointPricingSource = getPricingSource(modelSlug, pointDateKey);
+      totalPricedTokens += pointCostMeta.pricedTokens;
+      totalUnpricedTokens += pointCostMeta.unpricedTokens;
+      if (pointCostMeta.source === 'override') {
+        totalOverrideTokens += inTok + cacheTok + cacheWriteTok + outTok;
+      }
+      const pointPricingSource = pointCostMeta.source;
 
       // Normalize the 6-band breakdown of current context window to match exact `contextTotal`
       const rawBuckets = {
@@ -1188,6 +1274,9 @@ async function buildSessionDetail(
       latestCacheHitRate: activeContextPoint?.cacheHitRate ?? null,
       cacheSavedTokens: totalCacheRead,
       costUsd: Math.round(totalCostUsd * 10_000) / 10_000,
+      pricedTokens: totalPricedTokens,
+      unpricedTokens: totalUnpricedTokens,
+      overrideTokens: totalOverrideTokens,
     },
     delegatedTotals,
     timingStats: {
@@ -1250,7 +1339,7 @@ function round1(n) {
  * Converts a session detail `timeline` (which merges LS exact timings and
  * rate-quality quarantine results) into request-log audit rows.
  */
-export function buildRequestRowsFromTimeline(conversationId, timeline, { source = 'desktop' } = {}) {
+export function buildRequestRowsFromTimeline(conversationId, timeline, { source = 'desktop', overrides = null } = {}) {
   if (!Array.isArray(timeline) || timeline.length === 0) return [];
   const createdMsList = timeline.map((pt) => {
     const ms = pt.createdAt ? Date.parse(pt.createdAt) : NaN;
@@ -1301,17 +1390,22 @@ export function buildRequestRowsFromTimeline(conversationId, timeline, { source 
     const overallTps =
       totalMs !== null && totalMs > 0 && outputTokens > 0 ? round1(outputTokens / (totalMs / 1000)) : null;
     const pointDateKey = createdMs > 0 ? localDateKey(createdMs) : '';
-    const costUsd =
-      typeof pt.costUsd === 'number' && Number.isFinite(pt.costUsd)
-        ? pt.costUsd
-        : estimateCostUsd(pt.model, {
+    const hasPointCost = typeof pt.costUsd === 'number' && Number.isFinite(pt.costUsd) && !overrides;
+    const costMeta = hasPointCost
+      ? null
+      : estimateCostWithMeta(
+          pt.model,
+          {
             inputTokens,
             cacheReadTokens,
             cacheWriteTokens,
             outputTokens,
-            date: pointDateKey,
-          });
-    const pricingSource = pt.pricingSource || getPricingSource(pt.model, pointDateKey);
+          },
+          { date: pointDateKey, overrides },
+        );
+    const costUsd = hasPointCost ? pt.costUsd : costMeta.costUsd;
+    const pricingSource =
+      hasPointCost && pt.pricingSource ? pt.pricingSource : costMeta?.source || getPricingSource(pt.model, pointDateKey, overrides);
 
     rows.push({
       conversationId,
@@ -1448,6 +1542,7 @@ export function computeRequestSummary(rows) {
     cacheHitRate: promptTotal > 0 ? round1((cacheReadTokens / promptTotal) * 100) : null,
     costUsd: Math.round(costUsd * 10_000) / 10_000,
     pricedTokens,
+    unpricedTokens: fallbackTokens,
     fallbackTokens,
     overrideTokens,
     avgTtftMs: ttftCount > 0 ? round1(ttftSum / ttftCount) : null,
@@ -1524,9 +1619,13 @@ async function queryRequestLog(params = {}, context = {}) {
         hostContextFetcher: context.hostContextFetcher || null,
         nowMs: typeof context.nowMs === 'number' ? context.nowMs : nowMs,
         signal: context.signal || null,
+        pricingOverrides: context.pricingOverrides,
       }).catch(() => null);
       if (detail?.found) {
-        rows = buildRequestRowsFromTimeline(safeId, detail.timeline || [], { source: 'desktop' });
+        rows = buildRequestRowsFromTimeline(safeId, detail.timeline || [], {
+          source: 'desktop',
+          overrides: context.pricingOverrides ?? null,
+        });
       }
     }
 
@@ -1646,6 +1745,7 @@ async function queryRequestLog(params = {}, context = {}) {
     cacheHitRate: promptTotal > 0 ? round1((cacheReadTokens / promptTotal) * 100) : null,
     costUsd: Math.round(Number(agg?.cost_usd || 0) * 10_000) / 10_000,
     pricedTokens: Number(agg?.priced_tokens || 0),
+    unpricedTokens: Number(agg?.fallback_tokens || 0),
     fallbackTokens: Number(agg?.fallback_tokens || 0),
     overrideTokens: Number(agg?.override_tokens || 0),
     avgTtftMs:
@@ -2448,6 +2548,7 @@ async function buildHudSnapshot(params = {}, context = {}) {
           signal: context.signal || null,
           firstTokenWaitThresholdSec: context.firstTokenWaitThresholdSec ?? 30,
           toolWaitThresholdSec: context.toolWaitThresholdSec ?? 60,
+          pricingOverrides: context.pricingOverrides,
         }).catch(() => null)
       : Promise.resolve(null),
     params.includeTotals === false
@@ -2524,6 +2625,9 @@ async function buildHudSnapshot(params = {}, context = {}) {
       cacheHitRate: detail.tokenStats.cacheHitRate,
       latestCacheHitRate: detail.tokenStats.latestCacheHitRate ?? null,
       costUsd: detail.tokenStats.costUsd,
+      pricedTokens: detail.tokenStats.pricedTokens ?? 0,
+      unpricedTokens: detail.tokenStats.unpricedTokens ?? 0,
+      overrideTokens: detail.tokenStats.overrideTokens ?? 0,
     };
 
     ctxWindow = {
@@ -2588,6 +2692,45 @@ async function buildHudSnapshot(params = {}, context = {}) {
   };
 }
 
+function repriceRequestLog(store, overrides) {
+  try {
+    const db = store.getDatabase();
+    const rows = db
+      .prepare(
+        'SELECT conversation_id, step_index, created_ms, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens FROM request_log',
+      )
+      .all();
+    if (rows.length === 0) return 0;
+    const upd = db.prepare(
+      'UPDATE request_log SET cost_usd = ?, pricing_source = ? WHERE conversation_id = ? AND step_index = ?',
+    );
+    db.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        const date = Number(r.created_ms) > 0 ? localDateKey(Number(r.created_ms)) : '';
+        const meta = estimateCostWithMeta(
+          r.model,
+          {
+            inputTokens: Number(r.input_tokens || 0),
+            cacheReadTokens: Number(r.cache_read_tokens || 0),
+            cacheWriteTokens: Number(r.cache_write_tokens || 0),
+            outputTokens: Number(r.output_tokens || 0),
+          },
+          { date, overrides },
+        );
+        upd.run(meta.costUsd, meta.source, r.conversation_id, r.step_index);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return rows.length;
+  } catch {
+    return 0;
+  }
+}
+
 export async function handlePrismRoute(route, params = {}, context = {}) {
   const normalizedRoute = String(route || '').trim().replace(/^\/+/, '');
   const sqliteAvailable = await isNodeSqliteAvailable();
@@ -2602,7 +2745,25 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
       return buildHudSnapshot(params, context);
 
     case 'overview':
-      return buildOverview(params, store);
+      return buildOverview(params, store, context);
+
+    case 'pricing.catalog': {
+      const { overrides, updatedAt } = loadPricingOverridesWithMeta();
+      return buildPricingCatalog(overrides, updatedAt);
+    }
+
+    case 'pricing.save': {
+      const clean = sanitizePricingOverrides(params.overrides ?? params);
+      const saved = savePricingOverrides(null, clean);
+      const repriced = repriceRequestLog(store, saved.overrides);
+      return { ok: true, overrides: saved.overrides, updatedAt: saved.updatedAt, repriced };
+    }
+
+    case 'pricing.reset': {
+      const saved = savePricingOverrides(null, {});
+      const repriced = repriceRequestLog(store, {});
+      return { ok: true, overrides: {}, updatedAt: saved.updatedAt, repriced };
+    }
 
     case 'quota.summary':
       return buildQuotaSummary(params, {
@@ -2640,6 +2801,7 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         firstTokenWaitThresholdSec:
           params.firstTokenWaitThresholdSec ?? context.firstTokenWaitThresholdSec ?? 30,
         toolWaitThresholdSec: params.toolWaitThresholdSec ?? context.toolWaitThresholdSec ?? 60,
+        pricingOverrides: context.pricingOverrides,
       });
 
     case 'session.steps':

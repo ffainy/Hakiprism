@@ -22,6 +22,17 @@ const HOST_GROUP_STYLE: Record<string, { labelKey: TranslationKey; color: string
 
 const CACHE_RATE_MODE_KEY = 'hakiprism.cacheRateMode';
 
+const CACHE_TIER_KEY: Record<string, TranslationKey> = {
+  hot: 'cache.tier.hot',
+  warm: 'cache.tier.warm',
+  cold: 'cache.tier.cold',
+};
+
+function fmtHitFraction(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+  return `${Math.round(v * 1000) / 10}%`;
+}
+
 function loadCacheRateMode(): 'session' | 'latest' {
   try {
     return window.localStorage.getItem(CACHE_RATE_MODE_KEY) === 'latest' ? 'latest' : 'session';
@@ -92,6 +103,16 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
 
   const pressureTone =
     win.pressurePct >= 85 ? 'err' : win.pressurePct >= 65 ? 'warn' : 'ok';
+  const cacheHealth = data.cacheHealth;
+  const cacheHealthTooltip = cacheHealth
+    ? t('cache.health.tooltip', {
+        first: fmtHitFraction(cacheHealth.firstHitRate),
+        last: fmtHitFraction(cacheHealth.latestHitRate),
+        session: fmtHitFraction(cacheHealth.sessionHitRate),
+        latest: fmtHitFraction(cacheHealth.latestHitRate),
+        recovered: cacheHealth.coldStartRecovered ? t('cache.health.yes') : t('cache.health.no'),
+      })
+    : undefined;
 
   return (
     <div class="hp-stats-stack">
@@ -164,22 +185,37 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         <section class="hp-card hp-stat-card">
           <div class="hp-card-head">
             <h2>{t('stats.token.title')}</h2>
-            <button
-              type="button"
-              class={`hp-pill hp-pill-btn ${cacheTone}`}
-              onClick={toggleCacheRateMode}
-              title={t('stats.token.cacheToggleTooltip', {
-                session: tok.cacheHitRate !== null ? `${tok.cacheHitRate}%` : '—',
-                latest:
-                  tok.latestCacheHitRate !== null && tok.latestCacheHitRate !== undefined
-                    ? `${tok.latestCacheHitRate}%`
-                    : '—',
-              })}
-            >
-              {activeCacheRate !== null
-                ? `${t('sessions.cachePct', { pct: activeCacheRate })} · ${cacheTag}`
-                : t('sessions.cacheNa')}
-            </button>
+            <div class="hp-toolbar-inline">
+              {cacheHealth?.tier && (
+                <span
+                  class={`hp-pill hp-cache-tier tier-${cacheHealth.tier}`}
+                  title={cacheHealthTooltip}
+                >
+                  {t(CACHE_TIER_KEY[cacheHealth.tier] || 'cache.tier.cold')}
+                </span>
+              )}
+              {cacheHealth?.coldStartRecovered && (
+                <span class="hp-pill tone-ok" title={cacheHealthTooltip}>
+                  {t('cache.health.recoveredBadge')}
+                </span>
+              )}
+              <button
+                type="button"
+                class={`hp-pill hp-pill-btn ${cacheTone}`}
+                onClick={toggleCacheRateMode}
+                title={t('stats.token.cacheToggleTooltip', {
+                  session: tok.cacheHitRate !== null ? `${tok.cacheHitRate}%` : '—',
+                  latest:
+                    tok.latestCacheHitRate !== null && tok.latestCacheHitRate !== undefined
+                      ? `${tok.latestCacheHitRate}%`
+                      : '—',
+                })}
+              >
+                {activeCacheRate !== null
+                  ? `${t('sessions.cachePct', { pct: activeCacheRate })} · ${cacheTag}`
+                  : t('sessions.cacheNa')}
+              </button>
+            </div>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtTokens(tok.totalTokens)}</span>
@@ -236,7 +272,21 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
             )}
           </dl>
           {recentCachePts.length >= 2 && (
-            <div class="hp-elastic-chart" aria-hidden="true">
+            <div
+              class="hp-elastic-chart"
+              title={
+                cacheHealth && cacheHealth.turnTrajectory.length > 0
+                  ? cacheHealth.turnTrajectory
+                      .map((tr) =>
+                        t('cache.health.turnLabel', {
+                          turn: tr.turn,
+                          pct: fmtHitFraction(tr.hitRate),
+                        }),
+                      )
+                      .join(' · ')
+                  : undefined
+              }
+            >
               <div class="hp-elastic-head">
                 <span>{t('stats.token.cacheTrendLabel')}</span>
                 <span class="hp-mono">{recentCachePts[recentCachePts.length - 1]}%</span>
@@ -257,6 +307,14 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
                     .join(' ')}
                 />
               </svg>
+              {cacheHealth && cacheHealth.measuredRequests >= 2 && (
+                <div class="hp-dim hp-mono" style={{ fontSize: '10px' }}>
+                  {t('cache.health.recentFirst', {
+                    first: Math.round((cacheHealth.firstHitRate ?? 0) * 1000) / 10,
+                    last: Math.round((cacheHealth.latestHitRate ?? 0) * 1000) / 10,
+                  })}
+                </div>
+              )}
             </div>
           )}
           <div

@@ -83,6 +83,16 @@ export interface SessionAlertsData {
   slowRequests?: SessionAlertSlow[];
 }
 
+export interface CacheHealthData {
+  sessionHitRate: number | null;
+  latestHitRate: number | null;
+  tier: 'hot' | 'warm' | 'cold' | null;
+  firstHitRate: number | null;
+  coldStartRecovered: boolean;
+  measuredRequests: number;
+  turnTrajectory: Array<{ turn: number; hitRate: number; requests: number }>;
+}
+
 export interface SessionDetailData {
   found: boolean;
   conversationId: string;
@@ -165,6 +175,7 @@ export interface SessionDetailData {
     toolCount: number;
   };
   alerts?: SessionAlertsData;
+  cacheHealth?: CacheHealthData;
   timeline?: TimelinePoint[];
   milestones?: MilestoneItem[];
 }

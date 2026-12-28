@@ -485,6 +485,17 @@ export const zhCN: Record<TranslationKey, string> = {
   'pricing.provenanceTooltip': '精确/覆盖计价 {priced} tok · 自定义覆盖 {override} tok · 家族回退 {unpriced} tok',
   'pricing.compact': '覆盖 {override} · 回退 {unpriced}',
 
+  // Cache health
+  'cache.tier.hot': '热',
+  'cache.tier.warm': '温',
+  'cache.tier.cold': '冷',
+  'cache.health.tooltip': '首次 → 最新：{first} → {last}\n整会话累计：{session} · 最近单次：{latest}\n冷启动恢复：{recovered}',
+  'cache.health.yes': '是',
+  'cache.health.no': '否',
+  'cache.health.recoveredBadge': '冷启动已恢复',
+  'cache.health.recentFirst': '首次 {first}% → 最近 {last}%',
+  'cache.health.turnLabel': '第 {turn} 轮：{pct}%',
+
   // Core-generated text (localized at render time)
   'core.reason.transcriptNotYetWritten': '尚未为此会话写入转录记录',
   'core.reason.emptyBlob': 'gen_metadata 数据为空',

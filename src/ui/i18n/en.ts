@@ -483,6 +483,17 @@ export const en = {
   'pricing.provenanceTooltip': 'Priced {priced} tok · Override {override} tok · Fallback {unpriced} tok',
   'pricing.compact': 'Override {override} · Fallback {unpriced}',
 
+  // Cache health
+  'cache.tier.hot': 'Hot',
+  'cache.tier.warm': 'Warm',
+  'cache.tier.cold': 'Cold',
+  'cache.health.tooltip': 'First → Last: {first} → {last}\nSession cumulative: {session} · Latest call: {latest}\nCold-start recovered: {recovered}',
+  'cache.health.yes': 'Yes',
+  'cache.health.no': 'No',
+  'cache.health.recoveredBadge': 'Cold-start recovered',
+  'cache.health.recentFirst': 'First {first}% → Last {last}%',
+  'cache.health.turnLabel': 'Turn {turn}: {pct}%',
+
   // Core-generated text (localized at render time)
   'core.reason.transcriptNotYetWritten': 'Transcript not yet written for this conversation',
   'core.reason.emptyBlob': 'Empty gen_metadata blob',

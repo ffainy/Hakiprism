@@ -8,6 +8,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildSessionFleet, computeDelegatedTaskTotals, extractActivity } from './activity.mjs';
 import { buildSessionAlerts } from './alerts.mjs';
+import { computeCacheHealth } from './cache-health.mjs';
 import { syncCliUsageIndex } from './cli-usage.mjs';
 import { sharedIndexStore } from './index-db.mjs';
 import {
@@ -1082,6 +1083,7 @@ async function buildSessionDetail(
     nowMs,
     thresholds: { firstTokenWaitThresholdSec, toolWaitThresholdSec },
   });
+  const cacheHealth = computeCacheHealth(timeline);
 
   const latestPoint = timeline[timeline.length - 1] || null;
   const isRunning = meta?.status === 'running';
@@ -1319,6 +1321,7 @@ async function buildSessionDetail(
       toolCount: promptAudit.toolCount || 0,
     },
     alerts,
+    cacheHealth,
     timeline,
     milestones,
   };
@@ -2628,6 +2631,8 @@ async function buildHudSnapshot(params = {}, context = {}) {
       pricedTokens: detail.tokenStats.pricedTokens ?? 0,
       unpricedTokens: detail.tokenStats.unpricedTokens ?? 0,
       overrideTokens: detail.tokenStats.overrideTokens ?? 0,
+      cacheTier: detail.cacheHealth?.tier ?? null,
+      coldStartRecovered: Boolean(detail.cacheHealth?.coldStartRecovered),
     };
 
     ctxWindow = {

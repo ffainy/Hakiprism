@@ -1833,3 +1833,21 @@ body,
   padding: 1px 5px;
   font-size: 9.5px;
 }
+
+/* Cache health tier badge */
+.hp-cache-tier {
+  &.tier-hot {
+    color: var(--hp-ok);
+    border-color: color-mix(in oklch, var(--hp-ok) 45%, var(--hp-border));
+  }
+
+  &.tier-warm {
+    color: var(--hp-warn);
+    border-color: color-mix(in oklch, var(--hp-warn) 45%, var(--hp-border));
+  }
+
+  &.tier-cold {
+    color: var(--hp-err);
+    border-color: color-mix(in oklch, var(--hp-err) 45%, var(--hp-border));
+  }
+}

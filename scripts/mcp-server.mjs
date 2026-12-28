@@ -266,9 +266,15 @@ export async function handleJsonRpcMessage(msg) {
                   payload.alerts.retryCount > 0 ? ` retried ${payload.alerts.retryCount}x` : ''
                 }.`
             : '';
+        const cacheTierNote = payload?.cacheHealth?.tier
+          ? ` (${payload.cacheHealth.tier})`
+          : '';
+        const coldRecNote = payload?.cacheHealth?.coldStartRecovered
+          ? ', cold-start recovered'
+          : '';
         const summaryText =
           cid && payload?.found && payload?.contextStats && payload?.tokenStats
-            ? `Context: ${payload.contextStats.currentContextTokens.toLocaleString()} / ${payload.contextStats.maxContextTokens.toLocaleString()} tok (${payload.contextStats.pressurePct}%), Cache Hit ${payload.tokenStats.cacheHitRate}%, ${payload.contextStats.turns} turns.${alertNote}`
+            ? `Context: ${payload.contextStats.currentContextTokens.toLocaleString()} / ${payload.contextStats.maxContextTokens.toLocaleString()} tok (${payload.contextStats.pressurePct}%), Cache Hit ${payload.tokenStats.cacheHitRate}%${cacheTierNote}${coldRecNote}, ${payload.contextStats.turns} turns.${alertNote}`
             : 'Opened Hakiprism inline context view.';
         return {
           jsonrpc: '2.0',

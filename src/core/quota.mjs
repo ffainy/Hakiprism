@@ -21,6 +21,100 @@ const MID_CYCLE_BOUNCE_DELTA = 0.03;
 const MID_CYCLE_REVERT_TOLERANCE = 0.01;
 const SAMPLE_MIN_STEP = 0.005;
 const COST_MIN_PRICED_COVERAGE = 0.95;
+const RESET_HISTORY_KEEP = 90;
+
+export function windowMsForKind(windowKind) {
+  return windowKind === 'weekly' ? 7 * 86_400_000 : 5 * 3_600_000;
+}
+
+/**
+ * Computes the [startAt, endAt) cycle window aligned to real quota reset boundaries.
+ *
+ * Boundary source priority:
+ * 1. `live` — the live resetAt returned by RetrieveUserQuotaSummary for offset = 0.
+ * 2. `recorded` — real boundaries persisted in `quota_reset_history`.
+ * 3. `estimated` — fixed window length stepped back from the latest known boundary / now.
+ */
+export function computeCycleWindow({
+  windowKind = '5h',
+  offset = 0,
+  nowMs = Date.now(),
+  liveResetAt = null,
+  historyResetAts = [],
+  earliestDataMs = null,
+} = {}) {
+  const windowMs = windowMsForKind(windowKind);
+  const off = Math.min(0, Math.floor(Number(offset) || 0));
+
+  const parseMs = (v) => (typeof v === 'number' ? v : Date.parse(String(v || '')));
+  const liveMs = liveResetAt ? parseMs(liveResetAt) : NaN;
+  const hasLive = Number.isFinite(liveMs) && liveMs > 0;
+
+  const histAsc = [
+    ...new Set(
+      (Array.isArray(historyResetAts) ? historyResetAts : [])
+        .map(parseMs)
+        .filter((n) => Number.isFinite(n) && n > 0),
+    ),
+  ].sort((a, b) => a - b);
+
+  let baseResetMs;
+  let baseSource;
+  if (hasLive) {
+    baseResetMs = liveMs;
+    baseSource = 'live';
+  } else if (histAsc.length > 0) {
+    baseResetMs = histAsc[histAsc.length - 1];
+    baseSource = 'recorded';
+  } else {
+    baseResetMs = nowMs + windowMs;
+    baseSource = 'estimated';
+  }
+
+  let resetAtMs;
+  let source;
+  if (off === 0) {
+    resetAtMs = baseResetMs;
+    source = baseSource;
+  } else {
+    // Walk backwards `|off|` cycles, preferring recorded history boundaries strictly before current end.
+    let cursor = baseResetMs;
+    let allRecorded = true;
+    for (let step = 0; step < Math.abs(off); step += 1) {
+      const prevBoundary = [...histAsc].reverse().find((h) => h < cursor - windowMs * 0.25);
+      if (prevBoundary !== undefined) {
+        cursor = prevBoundary;
+      } else {
+        cursor -= windowMs;
+        allRecorded = false;
+      }
+    }
+    resetAtMs = cursor;
+    source = allRecorded ? 'recorded' : 'estimated';
+  }
+
+  const startAt = resetAtMs - windowMs;
+  const endAt = resetAtMs;
+
+  const earliestCandidates = [];
+  if (histAsc.length > 0) earliestCandidates.push(histAsc[0]);
+  if (typeof earliestDataMs === 'number' && Number.isFinite(earliestDataMs) && earliestDataMs > 0) {
+    earliestCandidates.push(earliestDataMs);
+  }
+  const earliestMs = earliestCandidates.length > 0 ? Math.min(...earliestCandidates) : null;
+
+  const canPrev = earliestMs !== null && startAt > earliestMs;
+  const canNext = off < 0 && endAt <= nowMs;
+
+  return {
+    source,
+    startAt,
+    endAt,
+    resetAt: new Date(resetAtMs).toISOString(),
+    canPrev,
+    canNext,
+  };
+}
 
 const WINDOW_CFG = {
   weekly: {
@@ -358,7 +452,69 @@ export class QuotaCalibrationEngine {
         state_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS quota_reset_history (
+        group_id TEXT NOT NULL,
+        window_kind TEXT NOT NULL,
+        reset_at_ms INTEGER NOT NULL,
+        first_seen_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER NOT NULL,
+        remaining_fraction REAL,
+        PRIMARY KEY (group_id, window_kind, reset_at_ms)
+      );
     `);
+  }
+
+  #recordResetBoundary(groupId, windowKind, resetAt, remainingFraction, nowMs) {
+    if (!this.#db) return;
+    const ms =
+      typeof resetAt === 'number' ? resetAt : Date.parse(String(resetAt || ''));
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    const rem =
+      typeof remainingFraction === 'number' && Number.isFinite(remainingFraction)
+        ? remainingFraction
+        : null;
+    this.#db
+      .prepare(
+        `INSERT INTO quota_reset_history
+           (group_id, window_kind, reset_at_ms, first_seen_ms, last_seen_ms, remaining_fraction)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(group_id, window_kind, reset_at_ms) DO UPDATE SET
+           last_seen_ms = excluded.last_seen_ms,
+           remaining_fraction = COALESCE(excluded.remaining_fraction, quota_reset_history.remaining_fraction)`,
+      )
+      .run(groupId, windowKind, Math.round(ms), nowMs, nowMs, rem);
+    this.#db
+      .prepare(
+        `DELETE FROM quota_reset_history
+         WHERE group_id = ? AND window_kind = ?
+           AND reset_at_ms NOT IN (
+             SELECT reset_at_ms FROM quota_reset_history
+             WHERE group_id = ? AND window_kind = ?
+             ORDER BY reset_at_ms DESC LIMIT ?
+           )`,
+      )
+      .run(groupId, windowKind, groupId, windowKind, RESET_HISTORY_KEEP);
+  }
+
+  getResetHistory(groupId, windowKind, limit = RESET_HISTORY_KEEP) {
+    if (!this.#db) return [];
+    return this.#db
+      .prepare(
+        `SELECT reset_at_ms, first_seen_ms, last_seen_ms, remaining_fraction
+         FROM quota_reset_history
+         WHERE group_id = ? AND window_kind = ?
+         ORDER BY reset_at_ms DESC LIMIT ?`,
+      )
+      .all(groupId, windowKind, limit)
+      .map((r) => ({
+        resetAtMs: Number(r.reset_at_ms),
+        firstSeenMs: Number(r.first_seen_ms),
+        lastSeenMs: Number(r.last_seen_ms),
+        remainingFraction:
+          r.remaining_fraction === null || r.remaining_fraction === undefined
+            ? null
+            : Number(r.remaining_fraction),
+      }));
   }
 
   #loadEntry(scopeKey) {
@@ -404,6 +560,21 @@ export class QuotaCalibrationEngine {
     const scopeKey = `${groupId}:${windowKind}`;
     const cfg = cfgFor(windowKind);
     const entry = this.#loadEntry(scopeKey);
+
+    const prevResetMsForHistory = entry.resetAt ? Date.parse(entry.resetAt) : NaN;
+    const curResetMsForHistory = resetAt ? Date.parse(resetAt) : NaN;
+    const hasValidReset =
+      Number.isFinite(curResetMsForHistory) && curResetMsForHistory > 0;
+    const willBeNewCycle =
+      Number.isFinite(prevResetMsForHistory) &&
+      hasValidReset &&
+      Math.abs(curResetMsForHistory - prevResetMsForHistory) > RESET_SHIFT_MS;
+    if (hasValidReset) {
+      if (willBeNewCycle) {
+        this.#recordResetBoundary(groupId, windowKind, prevResetMsForHistory, null, nowMs);
+      }
+      this.#recordResetBoundary(groupId, windowKind, curResetMsForHistory, remainingFraction, nowMs);
+    }
 
     if (typeof remainingFraction !== 'number' || !Number.isFinite(remainingFraction)) {
       return {

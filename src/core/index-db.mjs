@@ -52,6 +52,15 @@ const REQUEST_LOG_DDL = `
   );
   CREATE INDEX IF NOT EXISTS idx_request_log_created ON request_log(created_ms DESC);
   CREATE INDEX IF NOT EXISTS idx_request_log_model ON request_log(model, created_ms DESC);
+  CREATE TABLE IF NOT EXISTS quota_reset_history (
+    group_id TEXT NOT NULL,
+    window_kind TEXT NOT NULL,
+    reset_at_ms INTEGER NOT NULL,
+    first_seen_ms INTEGER NOT NULL,
+    last_seen_ms INTEGER NOT NULL,
+    remaining_fraction REAL,
+    PRIMARY KEY (group_id, window_kind, reset_at_ms)
+  );
 `;
 
 function writeRequestRows(db, conversationId, requests, { source = 'desktop', fullReplace = false } = {}) {

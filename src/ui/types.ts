@@ -536,6 +536,55 @@ export interface QuotaSummaryData {
   groups: QuotaGroupData[];
 }
 
+export interface QuotaCycleSlice {
+  startAt: number;
+  endAt: number;
+  tokens: number;
+  requests: number;
+  costUsd: number;
+  byModel: Record<string, { tokens: number; requests: number; costUsd: number }>;
+}
+
+export interface QuotaCycleModel {
+  model: string;
+  modelDisplayName: string;
+  familyColor: string;
+  tokens: number;
+  sharePct: number;
+  requests: number;
+  costUsd: number;
+  cacheHitRate: number | null;
+}
+
+export interface QuotaCycleData {
+  available: boolean;
+  reason?: string;
+  windowKind: '5h' | 'weekly';
+  group: { id: string; name: string; family: string } | null;
+  source: 'live' | 'recorded' | 'estimated';
+  cycle: {
+    startAt: number;
+    endAt: number;
+    resetAt: string;
+    remainingFraction?: number | null;
+    idle?: boolean;
+  } | null;
+  canPrev: boolean;
+  canNext: boolean;
+  slices: QuotaCycleSlice[];
+  models: QuotaCycleModel[];
+  totals: {
+    tokens: number;
+    requests: number;
+    costUsd: number;
+    cachedTokens: number;
+    cacheHitRate: number | null;
+    pricedTokens: number;
+    unpricedTokens: number;
+  };
+  comparison?: { prevTotalTokens: number; prevCostUsd: number } | null;
+}
+
 export type RequestCacheTier = 'hot' | 'warm' | 'miss';
 
 export interface RequestLogRow {

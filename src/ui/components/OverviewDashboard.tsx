@@ -3,6 +3,7 @@ import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
 import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { OverviewData, QuotaSummaryData } from '../types';
+import { QuotaCyclePanel } from './QuotaCyclePanel';
 import { RequestLogView } from './RequestLogView';
 
 interface OverviewDashboardProps {
@@ -92,6 +93,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
   const [sort, setSort] = useState<SortKey>('recent');
   const [dailyChartMode, setDailyChartMode] = useState<DailyChartMode>(loadDailyChartMode);
   const [viewMode, setViewMode] = useState<OverviewViewMode>('overview');
+  const [showQuotaCycle, setShowQuotaCycle] = useState<boolean>(false);
 
   const changeDailyChartMode = (next: DailyChartMode) => {
     setDailyChartMode(next);
@@ -386,9 +388,18 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         <section class="hp-card">
           <div class="hp-card-head">
             <h2>{t('quota.title')}</h2>
-            <button type="button" class="hp-mini-pill" onClick={() => void fetchQuota(true)}>
-              {t('quota.refresh')}
-            </button>
+            <div class="hp-toolbar-inline">
+              <button
+                type="button"
+                class={`hp-mini-pill ${showQuotaCycle ? 'accent' : ''}`}
+                onClick={() => setShowQuotaCycle((v) => !v)}
+              >
+                {t('quota.cycle.toggle')}
+              </button>
+              <button type="button" class="hp-mini-pill" onClick={() => void fetchQuota(true)}>
+                {t('quota.refresh')}
+              </button>
+            </div>
           </div>
           <div class="hp-kpi-grid">
             {quota.groups.map((grp) => (
@@ -486,6 +497,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
               </div>
             ))}
           </div>
+          {showQuotaCycle && <QuotaCyclePanel transport={transport} quota={quota} />}
         </section>
       )}
 

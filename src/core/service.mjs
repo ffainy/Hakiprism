@@ -18,7 +18,7 @@ import {
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
 import { classifyModel, estimateCostUsd, getPricingSource, quotaFamily } from './pricing.mjs';
 import { readLatestPromptAudit } from './proto-wire.mjs';
-import { computeQuotaPace, QuotaCalibrationEngine } from './quota.mjs';
+import { computeCycleWindow, computeQuotaPace, QuotaCalibrationEngine, windowMsForKind } from './quota.mjs';
 import { classifyRates, summarizeRates } from './rate-quality.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
 import { classifyToolName, isCompactionStepType, localDateKey } from './transcript.mjs';
@@ -2123,6 +2123,265 @@ function classifyQuotaHealth(win5h, winWeek) {
   return 'healthy';
 }
 
+const EMPTY_CYCLE_TOTALS = {
+  tokens: 0,
+  requests: 0,
+  costUsd: 0,
+  cachedTokens: 0,
+  cacheHitRate: null,
+  pricedTokens: 0,
+  unpricedTokens: 0,
+};
+
+function emptyQuotaCycle(windowKind, reason, group = null, source = 'estimated') {
+  return {
+    available: false,
+    reason,
+    windowKind,
+    group,
+    source,
+    cycle: null,
+    canPrev: false,
+    canNext: false,
+    slices: [],
+    models: [],
+    totals: { ...EMPTY_CYCLE_TOTALS },
+    comparison: null,
+  };
+}
+
+async function buildQuotaCycle(
+  params = {},
+  { store = sharedIndexStore, quotaOverride = null, signal = null, nowMs = Date.now() } = {},
+) {
+  const windowKind = params.windowKind === 'weekly' ? 'weekly' : '5h';
+  const offset = Math.min(0, Math.floor(Number(params.offset ?? 0)) || 0);
+  const quota = await buildQuotaSummary(
+    { forceRefresh: false },
+    { store, quotaOverride, signal },
+  );
+  if (!quota?.available || !Array.isArray(quota.groups) || quota.groups.length === 0) {
+    return emptyQuotaCycle(windowKind, 'quota_unavailable');
+  }
+
+  let group = null;
+  if (typeof params.groupId === 'string' && params.groupId.trim()) {
+    group = quota.groups.find((g) => g.id === params.groupId.trim()) || null;
+    if (!group) {
+      return emptyQuotaCycle(windowKind, 'group_not_found');
+    }
+  } else {
+    group = quota.groups.find((g) => g.windows?.[windowKind]?.available) || quota.groups[0];
+  }
+
+  const hasDedicatedArgon = quota.groups.some((g) => /argon/i.test(`${g.id} ${g.name}`));
+  const rawGroupName = `${group.id} ${group.name}`;
+  const targetFamily =
+    group.family ||
+    (/argon/i.test(rawGroupName)
+      ? hasDedicatedArgon
+        ? 'gemini-argon'
+        : 'gemini'
+      : /claude|gpt|3p|openai|anthropic/i.test(rawGroupName)
+        ? '3p'
+        : 'gemini');
+  const groupInfo = { id: group.id, name: group.name, family: targetFamily };
+
+  await syncCliUsageIndex(store.getDatabase()).catch(() => null);
+  const db = store.getDatabase();
+  const reqCountRow = db.prepare('SELECT COUNT(*) AS c FROM request_log').get();
+  if (Number(reqCountRow?.c || 0) === 0) {
+    return emptyQuotaCycle(windowKind, 'no_request_log_data', groupInfo, 'estimated');
+  }
+
+  const win = group.windows?.[windowKind] || null;
+  const winAvailable = Boolean(win?.available);
+  const liveResetAt = winAvailable ? win.resetAt || null : null;
+  const liveRemaining =
+    winAvailable && typeof win.remaining === 'number' && Number.isFinite(win.remaining)
+      ? win.remaining
+      : null;
+
+  const engine = new QuotaCalibrationEngine(db);
+  const history = engine.getResetHistory(group.id, windowKind);
+  const historyResetAts = history.map((h) => h.resetAtMs);
+  const earliestDataRow = db.prepare('SELECT MIN(created_ms) AS m FROM request_log').get();
+  const earliestDataMs = earliestDataRow?.m ? Number(earliestDataRow.m) : null;
+
+  const cycleWin = computeCycleWindow({
+    windowKind,
+    offset,
+    nowMs,
+    liveResetAt,
+    historyResetAts,
+    earliestDataMs,
+  });
+
+  const groupModels = new Set(
+    (Array.isArray(group.models) ? group.models : []).map((m) => String(m || '').toLowerCase()),
+  );
+  const modelMatches = (model) => {
+    const name = String(model || '');
+    if (groupModels.size > 0 && groupModels.has(name.toLowerCase())) return true;
+    const fam = quotaFamily(name);
+    if (fam === 'gemini-argon' && !hasDedicatedArgon) return targetFamily === 'gemini';
+    return fam === targetFamily;
+  };
+
+  const windowMs = windowMsForKind(windowKind);
+  const sliceCount = windowKind === 'weekly' ? 7 : 12;
+  const sliceMs = windowMs / sliceCount;
+  const slices = Array.from({ length: sliceCount }, (_, i) => ({
+    startAt: cycleWin.startAt + Math.round(i * sliceMs),
+    endAt: cycleWin.startAt + Math.round((i + 1) * sliceMs),
+    tokens: 0,
+    requests: 0,
+    costUsd: 0,
+    byModel: {},
+  }));
+
+  const cycleRows = db
+    .prepare(
+      `SELECT created_ms, model, input_tokens, cache_read_tokens, cache_write_tokens,
+              output_tokens, cost_usd, pricing_source
+       FROM request_log
+       WHERE created_ms >= ? AND created_ms < ?
+       ORDER BY created_ms ASC`,
+    )
+    .all(cycleWin.startAt, cycleWin.endAt)
+    .filter((r) => modelMatches(r.model));
+
+  let totalTokens = 0;
+  let totalRequests = 0;
+  let totalCostUsd = 0;
+  let cachedTokens = 0;
+  let promptTokens = 0;
+  let pricedTokens = 0;
+  let unpricedTokens = 0;
+  const modelMap = new Map();
+
+  for (const r of cycleRows) {
+    const inTok = Number(r.input_tokens || 0);
+    const cr = Number(r.cache_read_tokens || 0);
+    const cw = Number(r.cache_write_tokens || 0);
+    const out = Number(r.output_tokens || 0);
+    const tok = inTok + cr + cw + out;
+    const cost = Number(r.cost_usd || 0);
+    const createdMs = Number(r.created_ms || 0);
+    const idx = Math.max(
+      0,
+      Math.min(sliceCount - 1, Math.floor((createdMs - cycleWin.startAt) / sliceMs)),
+    );
+    const sl = slices[idx];
+    sl.tokens += tok;
+    sl.requests += 1;
+    sl.costUsd = Math.round((sl.costUsd + cost) * 10_000) / 10_000;
+    const bm = (sl.byModel[r.model] ||= { tokens: 0, requests: 0, costUsd: 0 });
+    bm.tokens += tok;
+    bm.requests += 1;
+    bm.costUsd = Math.round((bm.costUsd + cost) * 10_000) / 10_000;
+
+    totalTokens += tok;
+    totalRequests += 1;
+    totalCostUsd += cost;
+    cachedTokens += cr;
+    promptTokens += inTok + cr + cw;
+    if (r.pricing_source === 'official' || r.pricing_source === 'override') pricedTokens += tok;
+    else unpricedTokens += tok;
+
+    const cls = classifyModel(r.model);
+    const mm = modelMap.get(r.model) || {
+      model: r.model,
+      modelDisplayName: cls.displayName,
+      familyColor: cls.color,
+      tokens: 0,
+      requests: 0,
+      costUsd: 0,
+      cachedTokens: 0,
+      promptTokens: 0,
+    };
+    mm.tokens += tok;
+    mm.requests += 1;
+    mm.costUsd = Math.round((mm.costUsd + cost) * 10_000) / 10_000;
+    mm.cachedTokens += cr;
+    mm.promptTokens += inTok + cr + cw;
+    modelMap.set(r.model, mm);
+  }
+
+  const models = [...modelMap.values()]
+    .map((m) => ({
+      model: m.model,
+      modelDisplayName: m.modelDisplayName,
+      familyColor: m.familyColor,
+      tokens: m.tokens,
+      sharePct: totalTokens > 0 ? Math.round((m.tokens / totalTokens) * 1000) / 10 : 0,
+      requests: m.requests,
+      costUsd: m.costUsd,
+      cacheHitRate:
+        m.promptTokens > 0 ? Math.round((m.cachedTokens / m.promptTokens) * 1000) / 10 : null,
+    }))
+    .sort((a, b) => b.tokens - a.tokens);
+
+  const prevRows = db
+    .prepare(
+      `SELECT model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd
+       FROM request_log
+       WHERE created_ms >= ? AND created_ms < ?`,
+    )
+    .all(cycleWin.startAt - windowMs, cycleWin.startAt)
+    .filter((r) => modelMatches(r.model));
+  let prevTotalTokens = 0;
+  let prevCostUsd = 0;
+  for (const r of prevRows) {
+    prevTotalTokens +=
+      Number(r.input_tokens || 0) +
+      Number(r.cache_read_tokens || 0) +
+      Number(r.cache_write_tokens || 0) +
+      Number(r.output_tokens || 0);
+    prevCostUsd += Number(r.cost_usd || 0);
+  }
+
+  let remainingFraction = null;
+  if (offset === 0 && liveRemaining !== null) {
+    remainingFraction = liveRemaining;
+  } else {
+    const targetResetMs = Date.parse(cycleWin.resetAt);
+    const hit = history.find((h) => Math.abs(h.resetAtMs - targetResetMs) <= 60_000);
+    remainingFraction = hit?.remainingFraction ?? null;
+  }
+
+  return {
+    available: true,
+    windowKind,
+    group: groupInfo,
+    source: cycleWin.source,
+    cycle: {
+      startAt: cycleWin.startAt,
+      endAt: cycleWin.endAt,
+      resetAt: cycleWin.resetAt,
+      remainingFraction,
+      idle: totalRequests === 0,
+    },
+    canPrev: cycleWin.canPrev,
+    canNext: cycleWin.canNext,
+    slices,
+    models,
+    totals: {
+      tokens: totalTokens,
+      requests: totalRequests,
+      costUsd: Math.round(totalCostUsd * 10_000) / 10_000,
+      cachedTokens,
+      cacheHitRate: promptTokens > 0 ? Math.round((cachedTokens / promptTokens) * 1000) / 10 : null,
+      pricedTokens,
+      unpricedTokens,
+    },
+    comparison: {
+      prevTotalTokens,
+      prevCostUsd: Math.round(prevCostUsd * 10_000) / 10_000,
+    },
+  };
+}
+
 async function computeQuickPeriodTotals(store) {
   const [{ rollups: desktopRollups }, { rollups: cliRollups }] = await Promise.all([
     store.syncIndexAsync(),
@@ -2318,6 +2577,20 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
 
     case 'requestLog.query':
       return queryRequestLog(params, { ...context, store });
+
+    case 'quota.cycle': {
+      const nowFromParam = Number(params?.nowMs);
+      return buildQuotaCycle(params, {
+        store,
+        quotaOverride: context.quotaOverride || null,
+        signal: context.signal || null,
+        nowMs: Number.isFinite(nowFromParam) && nowFromParam > 0
+          ? nowFromParam
+          : typeof context.nowMs === 'number'
+            ? context.nowMs
+            : Date.now(),
+      });
+    }
 
     case 'session.detail':
       return buildSessionDetail(params.conversationId || context.conversationId, {

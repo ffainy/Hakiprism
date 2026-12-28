@@ -1697,3 +1697,24 @@ body,
   margin-left: 4px;
   font-size: 10px;
 }
+
+/* Quota cycle view */
+.hp-quota-cycle {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hp-border);
+}
+
+.hp-quota-cycle-summary {
+  font-size: 11.5px;
+  margin-bottom: 6px;
+}
+
+.hp-quota-cycle-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: middle;
+}

@@ -493,6 +493,9 @@ export interface OverviewData {
   };
   kpi: {
     sessions: number;
+    mainSessions?: number;
+    subagentSessions?: number;
+    activeDays?: number;
     turns: number;
     calls: number;
     toolCalls: number;
@@ -501,6 +504,8 @@ export interface OverviewData {
     cacheWriteTokens?: number;
     outputTokens: number;
     totalTokens: number;
+    mainTokens?: number;
+    subagentTokens?: number;
     cacheHitRate: number | null;
     cacheSavedTokens: number;
     activeMs: number;
@@ -519,9 +524,10 @@ export interface OverviewData {
     outputTokens: number;
     calls: number;
     turns: number;
+    sessions?: number;
     costUsd: number;
   }>;
-  heatmap: Array<{ date: string; tokens: number; calls: number; turns: number }>;
+  heatmap: Array<{ date: string; tokens: number; calls: number; turns: number; sessions?: number }>;
   punchCard?: {
     slots: Array<{ dow: number; slot: number; tokens: number; calls: number }>;
     maxTokens: number;

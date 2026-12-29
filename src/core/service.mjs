@@ -264,6 +264,10 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
   let kpiCacheRead = 0;
   let kpiCacheWrite = 0;
   let kpiOutput = 0;
+  let kpiMainSessions = 0;
+  let kpiSubagentSessions = 0;
+  let kpiMainTokens = 0;
+  let kpiSubagentTokens = 0;
   let kpiCalls = 0;
   let kpiTurns = 0;
   let kpiToolCalls = 0;
@@ -285,10 +289,14 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
 
     // Populate global heatmap from all sessions matching non-date filters
     for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
-      const prev = heatmapMap.get(day) || { date: day, tokens: 0, calls: 0, turns: 0 };
-      prev.tokens += (b.inputTokens || 0) + (b.cacheReadTokens || 0) + (b.cacheWriteTokens || 0) + (b.outputTokens || 0);
-      prev.calls += b.calls || 0;
-      prev.turns += b.turns || 0;
+      const dayTokens = (b.inputTokens || 0) + (b.cacheReadTokens || 0) + (b.cacheWriteTokens || 0) + (b.outputTokens || 0);
+      const dayCalls = b.calls || 0;
+      const dayTurns = b.turns || 0;
+      const prev = heatmapMap.get(day) || { date: day, tokens: 0, calls: 0, turns: 0, sessions: 0 };
+      prev.tokens += dayTokens;
+      prev.calls += dayCalls;
+      prev.turns += dayTurns;
+      if (dayTokens > 0 || dayCalls > 0 || dayTurns > 0) prev.sessions += 1;
       heatmapMap.set(day, prev);
     }
 
@@ -406,14 +414,22 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
         outputTokens: 0,
         calls: 0,
         turns: 0,
+        sessions: 0,
         costUsd: 0,
       };
-      dRec.inputTokens += b.inputTokens || 0;
-      dRec.cacheReadTokens += b.cacheReadTokens || 0;
-      dRec.cacheWriteTokens += b.cacheWriteTokens || 0;
-      dRec.outputTokens += b.outputTokens || 0;
-      dRec.calls += b.calls || 0;
-      dRec.turns += b.turns || 0;
+      const dIn = b.inputTokens || 0;
+      const dCr = b.cacheReadTokens || 0;
+      const dCw = b.cacheWriteTokens || 0;
+      const dOut = b.outputTokens || 0;
+      const dCalls = b.calls || 0;
+      const dTurns = b.turns || 0;
+      dRec.inputTokens += dIn;
+      dRec.cacheReadTokens += dCr;
+      dRec.cacheWriteTokens += dCw;
+      dRec.outputTokens += dOut;
+      dRec.calls += dCalls;
+      dRec.turns += dTurns;
+      if (dIn + dCr + dCw + dOut > 0 || dCalls > 0 || dTurns > 0) dRec.sessions += 1;
       dRec.costUsd = Math.round((dRec.costUsd + (b.costUsd || 0)) * 10_000) / 10_000;
       dailyMap.set(day, dRec);
 
@@ -450,6 +466,13 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
     kpiCacheRead += rangeCache;
     kpiCacheWrite += rangeCacheWrite;
     kpiOutput += rangeOutput;
+    if (isSubagent) {
+      kpiSubagentSessions += 1;
+      kpiSubagentTokens += rangeAllTok;
+    } else {
+      kpiMainSessions += 1;
+      kpiMainTokens += rangeAllTok;
+    }
     kpiCalls += rangeCalls;
     kpiTurns += rangeTurns;
     kpiToolCalls += sessionToolCalls;
@@ -615,6 +638,14 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
     }
   }
 
+  const dailySeries = [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const activeDays = dailySeries.filter(
+    (d) =>
+      d.inputTokens + d.cacheReadTokens + d.cacheWriteTokens + d.outputTokens > 0 ||
+      d.turns > 0 ||
+      d.calls > 0,
+  ).length;
+
   return {
     range,
     filters: {
@@ -631,6 +662,9 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
     syncStats,
     kpi: {
       sessions: sessionCards.length,
+      mainSessions: kpiMainSessions,
+      subagentSessions: kpiSubagentSessions,
+      activeDays,
       turns: kpiTurns,
       calls: kpiCalls,
       toolCalls: kpiToolCalls,
@@ -639,6 +673,8 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
       cacheWriteTokens: kpiCacheWrite,
       outputTokens: kpiOutput,
       totalTokens: kpiInput + kpiCacheRead + kpiCacheWrite + kpiOutput,
+      mainTokens: kpiMainTokens,
+      subagentTokens: kpiSubagentTokens,
       cacheHitRate,
       cacheSavedTokens: kpiCacheRead,
       activeMs: kpiActiveMs,
@@ -649,7 +685,7 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
       checkpoints: kpiCheckpoints,
       errors: kpiErrors,
     },
-    dailySeries: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    dailySeries,
     heatmap: [...heatmapMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
     punchCard: {
       slots: punchSlots,

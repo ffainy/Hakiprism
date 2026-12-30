@@ -1225,6 +1225,44 @@ test('hud.snapshot aggregates speed sparkline, token breakdown, period totals, a
     assert.ok(snap.tokens.todayTokens >= 192800);
     assert.ok(snap.tokens.monthTokens >= snap.tokens.todayTokens);
     assert.equal(snap.context.maxTokens, 512000);
+    assert.ok(snap.context.bands && typeof snap.context.bands === 'object');
+    assert.equal(snap.context.turns, 1);
+    assert.equal(snap.context.plannerCalls, 2);
+    assert.ok(typeof snap.context.peakTokens === 'number' && snap.context.peakTokens > 0);
+    assert.ok(typeof snap.context.latestDeltaTokens === 'number');
+    assert.equal(typeof snap.context.fileReads, 'number');
+    assert.equal(typeof snap.context.commandCount, 'number');
+
+    // Verify authoritative hostGroups pass-through in hud.snapshot
+    const snapWithHost = await handlePrismRoute(
+      'hud.snapshot',
+      { conversationId: cid, includeTotals: false, includeQuota: false },
+      {
+        store,
+        lsMetaOverride,
+        hostContextOverride: {
+          available: true,
+          usedTokens: 120000,
+          maxTokens: 512000,
+          hasGroups: true,
+          groups: [
+            { id: 'systemPrompt', name: 'System Prompt', tokens: 12000 },
+            { id: 'tools', name: 'Tools', tokens: 18000 },
+            { id: 'chatMessages', name: 'Chat Messages', tokens: 90000 },
+          ],
+        },
+      },
+    );
+    assert.equal(snapWithHost.context.source, 'host');
+    assert.equal(snapWithHost.context.hostGroups?.length, 3);
+    assert.deepEqual(
+      snapWithHost.context.hostGroups.map((x) => [x.id, x.tokens]),
+      [
+        ['systemPrompt', 12000],
+        ['tools', 18000],
+        ['chatMessages', 90000],
+      ],
+    );
     assert.equal(snap.quota.available, true);
     assert.equal(snap.quota.groups.length, 1);
     const g = snap.quota.groups[0];

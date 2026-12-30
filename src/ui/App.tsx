@@ -1,8 +1,18 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { OverviewDashboard } from './components/OverviewDashboard';
-import { SessionDashboard } from './components/SessionDashboard';
+import { SessionDashboard, type SessionTab } from './components/SessionDashboard';
 import { localeOption, useI18n } from './i18n';
 import type { PrismTransport, TransportState } from './transport-types';
+
+const VALID_SESSION_TABS = new Set<SessionTab>([
+  'timeline',
+  'requests',
+  'browser',
+  'audit',
+  'files',
+  'commands',
+  'fleet',
+]);
 
 interface PrismAppProps {
   transport: PrismTransport;
@@ -13,6 +23,8 @@ export function PrismApp({ transport }: PrismAppProps) {
   const [tState, setTState] = useState<TransportState>(() => transport.getState());
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [pendingJumpStep, setPendingJumpStep] = useState<number | null>(null);
+  const [pendingTabRequest, setPendingTabRequest] = useState<{ tab: SessionTab; nonce: number } | null>(null);
+  const navNonceRef = useRef(0);
 
   useEffect(() => {
     const unsub = transport.subscribe((next) => {
@@ -34,11 +46,17 @@ export function PrismApp({ transport }: PrismAppProps) {
       if (!msg || typeof msg !== 'object' || msg.type !== 'hakiaura-prism-navigate') return;
       if (msg.view === 'overview') {
         setPendingJumpStep(null);
+        setPendingTabRequest(null);
         setActiveConvId(null);
       } else if (msg.view === 'session') {
         const rawCid = typeof msg.conversationId === 'string' ? msg.conversationId.trim() : '';
         const safeCid = /^[a-zA-Z0-9._-]{4,128}$/.test(rawCid) ? rawCid : null;
+        const rawTab = typeof msg.tab === 'string' ? msg.tab.trim() : '';
         setPendingJumpStep(null);
+        if (VALID_SESSION_TABS.has(rawTab as SessionTab)) {
+          navNonceRef.current += 1;
+          setPendingTabRequest({ tab: rawTab as SessionTab, nonce: navNonceRef.current });
+        }
         setActiveConvId(safeCid || transport.getState().conversationId || null);
       }
     };
@@ -105,12 +123,15 @@ export function PrismApp({ transport }: PrismAppProps) {
             transport={transport}
             conversationId={activeConvId}
             initialStepIndex={pendingJumpStep}
+            initialTabRequest={pendingTabRequest}
             onBackToOverview={() => {
               setPendingJumpStep(null);
+              setPendingTabRequest(null);
               setActiveConvId(null);
             }}
             onSelectConversation={(id) => {
               setPendingJumpStep(null);
+              setPendingTabRequest(null);
               setActiveConvId(id);
             }}
           />

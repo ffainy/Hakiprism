@@ -2773,6 +2773,22 @@ async function buildHudSnapshot(params = {}, context = {}) {
       coldStartRecovered: Boolean(detail.cacheHealth?.coldStartRecovered),
     };
 
+    const latestDeltaTokens =
+      timeline.length > 0 && typeof timeline[timeline.length - 1].deltaContext === 'number'
+        ? timeline[timeline.length - 1].deltaContext
+        : null;
+    const hostGroups = Array.isArray(detail.currentWindow.hostGroups)
+      ? detail.currentWindow.hostGroups.map((g) => ({
+          id: g.id,
+          name: g.name,
+          tokens: g.tokens,
+        }))
+      : null;
+    const fixedPromptTokens = detail.promptAuditSummary?.available
+      ? (detail.promptAuditSummary.systemPromptTokens || 0) +
+        (detail.promptAuditSummary.toolSchemaTokens || 0)
+      : null;
+
     ctxWindow = {
       model: detail.contextStats.currentModel,
       modelColor: detail.contextStats.modelColor,
@@ -2785,6 +2801,22 @@ async function buildHudSnapshot(params = {}, context = {}) {
       source: detail.currentWindow.source,
       postCompaction: Boolean(detail.contextStats.postCompaction),
       approximate: detail.currentWindow.approximate,
+      hostGroups,
+      bands: detail.currentWindow.bands || null,
+      peakTokens: detail.contextStats.peakContextTokens ?? null,
+      latestDeltaTokens,
+      turns: detail.contextStats.turns ?? 0,
+      plannerCalls: detail.contextStats.plannerCalls ?? 0,
+      modelSwitches: Array.isArray(detail.contextStats.modelSwitches)
+        ? detail.contextStats.modelSwitches.length
+        : 0,
+      fileReads: detail.contextStats.fileReads ?? 0,
+      fileWrites: detail.contextStats.fileWrites ?? 0,
+      commandCount: detail.contextStats.commandCount ?? 0,
+      subagentCount: detail.contextStats.subagentCount ?? 0,
+      hasFamily: Boolean(detail.contextStats.hasFamily),
+      fixedPromptTokens,
+      toolCount: detail.promptAuditSummary?.toolCount ?? 0,
     };
 
     const firstErr = detail.alerts?.errors?.[0] || null;

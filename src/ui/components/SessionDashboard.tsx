@@ -20,6 +20,7 @@ interface SessionDashboardProps {
   transport: PrismTransport;
   conversationId: string;
   initialStepIndex?: number | null;
+  initialTabRequest?: { tab: SessionTab; nonce: number } | null;
   onBackToOverview?: () => void;
   onSelectConversation?: (id: string) => void;
   renderTabContent?: (args: {
@@ -48,6 +49,7 @@ export function SessionDashboard({
   transport,
   conversationId,
   initialStepIndex = null,
+  initialTabRequest = null,
   onBackToOverview,
   onSelectConversation,
   renderTabContent,
@@ -104,6 +106,12 @@ export function SessionDashboard({
       requestEpochRef.current += 1;
     };
   }, [conversationId, initialStepIndex, loadDetail]);
+
+  useEffect(() => {
+    if (initialTabRequest?.tab && initialStepIndex === null) {
+      setTab(initialTabRequest.tab);
+    }
+  }, [initialTabRequest, initialStepIndex]);
 
   // Visibility-aware lightweight ETag polling: ONLY active when panel is visible & session is running
   useEffect(() => {

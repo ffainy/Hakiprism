@@ -161,20 +161,54 @@ function ensureCliTable(db) {
       indexed_at INTEGER NOT NULL,
       last_byte_offset INTEGER NOT NULL DEFAULT 0,
       anchors_json TEXT,
-      summary_json TEXT NOT NULL
+      summary_json TEXT NOT NULL,
+      removed_at INTEGER
     );
   `);
   db.exec(REQUEST_LOG_DDL);
   const verRow = db.prepare("SELECT value FROM meta WHERE key = 'cli_schema_version'").get();
-  if (!verRow || Number(verRow.value) !== CLI_SCHEMA_VERSION) {
+  const verNum = verRow ? Number(verRow.value) : 0;
+  if (!verRow || verNum !== CLI_SCHEMA_VERSION) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const current = db.prepare("SELECT value FROM meta WHERE key = 'cli_schema_version'").get();
-      if (!current || Number(current.value) !== CLI_SCHEMA_VERSION) {
-        db.exec('DELETE FROM cli_session_index;');
+      const curNum = current ? Number(current.value) : 0;
+      if (!current || curNum !== CLI_SCHEMA_VERSION) {
+        if (curNum < 3) {
+          db.exec('DELETE FROM cli_session_index;');
+        }
         db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('cli_schema_version', ?)").run(
           String(CLI_SCHEMA_VERSION),
         );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback errors
+      }
+      throw err;
+    }
+  }
+
+  const cliCols = new Set(
+    db
+      .prepare('PRAGMA table_info(cli_session_index)')
+      .all()
+      .map((c) => c.name),
+  );
+  if (!cliCols.has('removed_at')) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const recheck = new Set(
+        db
+          .prepare('PRAGMA table_info(cli_session_index)')
+          .all()
+          .map((c) => c.name),
+      );
+      if (!recheck.has('removed_at')) {
+        db.exec('ALTER TABLE cli_session_index ADD COLUMN removed_at INTEGER');
       }
       db.exec('COMMIT');
     } catch (err) {
@@ -196,11 +230,58 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
   const rootPath = brainRoot || getAgyPaths().cliBrainDir;
   const rootReal = await resolveSafeDirectory(rootPath);
   const rollups = new Map();
+  const retainedIds = new Set();
 
   if (!rootReal) {
+    // Still surface previously indexed CLI sessions even if the root dir is absent/unmounted.
+    if (db) {
+      try {
+        ensureCliTable(db);
+        const rows = db
+          .prepare('SELECT conversation_id, summary_json, removed_at FROM cli_session_index')
+          .all();
+        const now = Date.now();
+        const newlyRemoved = [];
+        for (const r of rows) {
+          try {
+            rollups.set(r.conversation_id, JSON.parse(r.summary_json));
+            retainedIds.add(r.conversation_id);
+            if (r.removed_at === null || r.removed_at === undefined) newlyRemoved.push(r.conversation_id);
+          } catch {
+            // ignore corrupted entry
+          }
+        }
+        if (newlyRemoved.length > 0) {
+          const markStmt = db.prepare('UPDATE cli_session_index SET removed_at = ? WHERE conversation_id = ?');
+          db.exec('BEGIN');
+          try {
+            for (const id of newlyRemoved) markStmt.run(now, id);
+            db.exec('COMMIT');
+          } catch {
+            db.exec('ROLLBACK');
+          }
+        }
+        return {
+          rollups,
+          retainedIds,
+          stats: {
+            scanned: 0,
+            reindexed: 0,
+            incrementalAppended: 0,
+            skipped: 0,
+            removed: newlyRemoved.length,
+            retained: retainedIds.size,
+            durationMs: Math.round((performance.now() - t0) * 10) / 10,
+          },
+        };
+      } catch {
+        // fall through to empty result
+      }
+    }
     return {
       rollups,
-      stats: { scanned: 0, reindexed: 0, incrementalAppended: 0, skipped: 0, removed: 0, durationMs: 0 },
+      retainedIds,
+      stats: { scanned: 0, reindexed: 0, incrementalAppended: 0, skipped: 0, removed: 0, retained: 0, durationMs: 0 },
     };
   }
 
@@ -209,7 +290,7 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
   if (db) {
     const rows = db
       .prepare(
-        'SELECT conversation_id, mtime_ms, size_bytes, last_byte_offset, anchors_json, summary_json FROM cli_session_index',
+        'SELECT conversation_id, mtime_ms, size_bytes, last_byte_offset, anchors_json, summary_json, removed_at FROM cli_session_index',
       )
       .all();
     for (const r of rows) {
@@ -219,6 +300,7 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
         lastByteOffset: Number(r.last_byte_offset || 0),
         anchorsJson: r.anchors_json || null,
         summaryJson: r.summary_json,
+        removedAt: r.removed_at !== null && r.removed_at !== undefined ? Number(r.removed_at) : null,
       });
     }
   }
@@ -244,6 +326,7 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
   discovered.sort((a, b) => b.mtimeMs - a.mtimeMs || a.id.localeCompare(b.id));
 
   const liveIds = new Set();
+  const restoredIds = [];
   const pendingUpserts = [];
   const pendingRequestWrites = [];
   const now = Date.now();
@@ -260,6 +343,7 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
     if (prev && prev.mtimeMs === item.mtimeMs && prev.sizeBytes === item.sizeBytes) {
       try {
         rollups.set(item.id, JSON.parse(prev.summaryJson));
+        if (prev.removedAt !== null) restoredIds.push(item.id);
         skipped += 1;
         continue;
       } catch {
@@ -309,8 +393,8 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
   if (db && (pendingUpserts.length > 0 || pendingRequestWrites.length > 0)) {
     const upsertStmt = db.prepare(`
       INSERT OR REPLACE INTO cli_session_index
-        (conversation_id, mtime_ms, size_bytes, indexed_at, last_byte_offset, anchors_json, summary_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+        (conversation_id, mtime_ms, size_bytes, indexed_at, last_byte_offset, anchors_json, summary_json, removed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
     `);
     db.exec('BEGIN');
     try {
@@ -327,16 +411,36 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
     }
   }
 
-  const staleIds = [...cachedMeta.keys()].filter((id) => !liveIds.has(id));
-  if (db && staleIds.length > 0) {
-    const delStmt = db.prepare('DELETE FROM cli_session_index WHERE conversation_id = ?');
-    const delReqStmt = db.prepare("DELETE FROM request_log WHERE conversation_id = ? AND source = 'cli'");
+  if (db && restoredIds.length > 0) {
+    const clearStmt = db.prepare('UPDATE cli_session_index SET removed_at = NULL WHERE conversation_id = ?');
     db.exec('BEGIN');
     try {
-      for (const id of staleIds) {
-        delStmt.run(id);
-        delReqStmt.run(id);
-      }
+      for (const id of restoredIds) clearStmt.run(id);
+      db.exec('COMMIT');
+    } catch {
+      db.exec('ROLLBACK');
+    }
+  }
+
+  // Retain historical CLI statistics when transcripts are deleted from disk.
+  const missingIds = [...cachedMeta.keys()].filter((id) => !liveIds.has(id));
+  const newlyRemovedIds = [];
+  for (const id of missingIds) {
+    const prev = cachedMeta.get(id);
+    if (!prev) continue;
+    try {
+      rollups.set(id, JSON.parse(prev.summaryJson));
+      retainedIds.add(id);
+      if (prev.removedAt === null) newlyRemovedIds.push(id);
+    } catch {
+      // ignore corrupted retained entry
+    }
+  }
+  if (db && newlyRemovedIds.length > 0) {
+    const markStmt = db.prepare('UPDATE cli_session_index SET removed_at = ? WHERE conversation_id = ?');
+    db.exec('BEGIN');
+    try {
+      for (const id of newlyRemovedIds) markStmt.run(now, id);
       db.exec('COMMIT');
     } catch {
       db.exec('ROLLBACK');
@@ -345,12 +449,14 @@ export async function syncCliUsageIndex(db, { brainRoot = null, maxSessions = MA
 
   return {
     rollups,
+    retainedIds,
     stats: {
       scanned,
       reindexed,
       incrementalAppended,
       skipped,
-      removed: staleIds.length,
+      removed: newlyRemovedIds.length,
+      retained: retainedIds.size,
       durationMs: Math.round((performance.now() - t0) * 10) / 10,
     },
   };

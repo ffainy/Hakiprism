@@ -158,6 +158,8 @@ export const zhCN: Record<TranslationKey, string> = {
   'sessions.sort.peak': '排序：峰值上下文',
   'sessions.empty': '没有符合当前筛选条件的会话。',
   'sessions.subagents': '+{count} 个子代理',
+  'sessions.retainedBadge': '已保留',
+  'sessions.retainedTooltip': '宿主中已删除，历史统计已由 Hakiprism 独立保留',
   'sessions.tokens': '{tokens} tok',
   'sessions.cachePct': '缓存 {pct}%',
   'sessions.cacheNa': '缓存无数据',
@@ -505,6 +507,7 @@ export const zhCN: Record<TranslationKey, string> = {
 
   // Core-generated text (localized at render time)
   'core.reason.transcriptNotYetWritten': '尚未为此会话写入转录记录',
+  'core.reason.transcriptRemovedRetained': '转录已在宿主中删除，历史汇总统计仍独立保留',
   'core.reason.emptyBlob': 'gen_metadata 数据为空',
   'core.reason.invalidWire': 'protobuf 线格式无效',
   'core.reason.noChatModel': 'gen_metadata 中没有 chat_model 数据',

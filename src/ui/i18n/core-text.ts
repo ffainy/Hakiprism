@@ -7,6 +7,7 @@ import { t, type TFunction, type TranslationKey } from './index';
  */
 const EXACT_CORE_TEXT: Record<string, TranslationKey> = {
   'Transcript not yet written for this conversation': 'core.reason.transcriptNotYetWritten',
+  'Transcript removed from host; historical summary statistics are retained': 'core.reason.transcriptRemovedRetained',
   'Empty gen_metadata blob': 'core.reason.emptyBlob',
   'Invalid protobuf wire framing': 'core.reason.invalidWire',
   'No chat_model payload in gen_metadata': 'core.reason.noChatModel',

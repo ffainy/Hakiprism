@@ -1071,7 +1071,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   onClick={() => onSelectSession(s.conversationId)}
                 >
                   <div class="hp-conv-card-top">
-                    <span class={`hp-dot ${s.status === 'running' ? 'ok' : 'warn'}`} />
+                    <span class={`hp-dot ${s.retained ? '' : s.status === 'running' ? 'ok' : 'warn'}`} />
                     <span class="hp-conv-title" title={s.title}>{s.title}</span>
                     <span class="hp-dim hp-mono" style={{ fontSize: '10.5px', flexShrink: 0 }}>
                       {fmtRelativeTime(s.lastModifiedMs)}
@@ -1079,6 +1079,11 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   </div>
                   <div class="hp-conv-meta">
                     {s.source === 'cli' && <span class="hp-pill">CLI</span>}
+                    {s.retained && (
+                      <span class="hp-pill" title={t('sessions.retainedTooltip')}>
+                        {t('sessions.retainedBadge')}
+                      </span>
+                    )}
                     <span>{s.workspaceName}</span>
                     <span>·</span>
                     <span style={{ color: s.modelColor }}>{s.modelDisplayName}</span>

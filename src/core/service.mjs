@@ -215,11 +215,13 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
   const sortBy = ['recent', 'tokens', 'peak'].includes(params.sort) ? params.sort : 'recent';
   const includeSubagents = Boolean(params.includeSubagents);
 
-  const [{ rollups: desktopRollups, stats: desktopSyncStats }, { rollups: cliRollups, stats: cliSyncStats }] =
-    await Promise.all([
-      store.syncIndexAsync(),
-      syncCliUsageIndex(store.getDatabase()),
-    ]);
+  const [
+    { rollups: desktopRollups, retainedIds: desktopRetainedIds, metaSnapshots: desktopMetaSnapshots, stats: desktopSyncStats },
+    { rollups: cliRollups, retainedIds: cliRetainedIds, stats: cliSyncStats },
+  ] = await Promise.all([
+    store.syncIndexAsync(),
+    syncCliUsageIndex(store.getDatabase()),
+  ]);
 
   const syncStats = {
     scanned: desktopSyncStats.scanned + cliSyncStats.scanned,
@@ -228,17 +230,28 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
       (desktopSyncStats.incrementalAppended || 0) + (cliSyncStats.incrementalAppended || 0),
     skipped: desktopSyncStats.skipped + cliSyncStats.skipped,
     removed: desktopSyncStats.removed + cliSyncStats.removed,
+    retained: (desktopSyncStats.retained || 0) + (cliSyncStats.retained || 0),
     durationMs: Math.round((desktopSyncStats.durationMs + cliSyncStats.durationMs) * 10) / 10,
   };
 
   // Combine desktop & read-only CLI sources while tagging each session's origin
   const combinedEntries = [];
   for (const [convId, rollup] of desktopRollups.entries()) {
-    combinedEntries.push({ convId, rollup, source: 'desktop' });
+    combinedEntries.push({
+      convId,
+      rollup,
+      source: 'desktop',
+      retained: Boolean(desktopRetainedIds?.has(convId)),
+    });
   }
   for (const [convId, rollup] of cliRollups.entries()) {
     if (!desktopRollups.has(convId)) {
-      combinedEntries.push({ convId, rollup, source: 'cli' });
+      combinedEntries.push({
+        convId,
+        rollup,
+        source: 'cli',
+        retained: Boolean(cliRetainedIds?.has(convId)),
+      });
     }
   }
   const sourceCounts = {
@@ -249,6 +262,33 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
   const summaries = listConversationSummaries();
   const ftsMatches = query ? searchConversationsFts(query) : null;
   const { minDateKey } = getDateCutoff(range);
+
+  // Snapshot live desktop metadata onto session_index while conversations still exist in host DB.
+  const pendingMetaSnapshots = [];
+  if (typeof store.saveMetaSnapshots === 'function') {
+    for (const convId of desktopRollups.keys()) {
+      if (desktopRetainedIds?.has(convId)) continue;
+      const meta = summaries.byId.get(convId);
+      if (!meta) continue;
+      const snap = {
+        title: meta.title || '',
+        workspaceName: meta.workspaceName || '',
+        workspacePath: meta.workspacePath || '',
+        parentConversationId: meta.parentConversationId || null,
+        nestingDepth: Number(meta.nestingDepth || 0),
+        isSubagent: Boolean(meta.parentConversationId || (meta.nestingDepth || 0) > 0),
+        lastModifiedMs: Number(meta.lastModifiedMs || 0),
+      };
+      const prevSnap = desktopMetaSnapshots?.get(convId) || null;
+      const snapJson = JSON.stringify(snap);
+      if (!prevSnap || JSON.stringify(prevSnap) !== snapJson) {
+        pendingMetaSnapshots.push([convId, snapJson]);
+      }
+    }
+    if (pendingMetaSnapshots.length > 0) {
+      store.saveMetaSnapshots(pendingMetaSnapshots);
+    }
+  }
 
   // Build heatmap over last 16 weeks (112 days) regardless of narrow date filter so user can click any day
   const heatmapMap = new Map();
@@ -281,10 +321,13 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
 
   const sessionCards = [];
 
-  for (const { convId, rollup, source } of combinedEntries) {
+  for (const { convId, rollup, source, retained } of combinedEntries) {
     if (filterSource !== 'all' && source !== filterSource) continue;
     const meta = source === 'desktop' ? summaries.byId.get(convId) : null;
-    const isSubagent = Boolean(meta?.parentConversationId || (meta?.nestingDepth || 0) > 0);
+    const snap = source === 'desktop' ? desktopMetaSnapshots?.get(convId) || null : null;
+    const isSubagent = Boolean(
+      meta?.parentConversationId || (meta?.nestingDepth || 0) > 0 || (!meta && snap?.isSubagent),
+    );
     if (isSubagent && !includeSubagents) continue;
 
     // Populate global heatmap from all sessions matching non-date filters
@@ -301,7 +344,9 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
     }
 
     const wsName =
-      source === 'cli' ? 'Antigravity CLI' : meta?.workspaceName || 'Unknown Workspace';
+      source === 'cli'
+        ? 'Antigravity CLI'
+        : meta?.workspaceName || snap?.workspaceName || 'Unknown Workspace';
     workspaceSet.set(wsName, (workspaceSet.get(wsName) || 0) + 1);
 
     // Compute in-range daily bucket attribution (exact per-day attribution where available)
@@ -396,7 +441,7 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
 
     if (query) {
       const qLower = query.toLowerCase();
-      const titleHit = (meta?.title || '').toLowerCase().includes(qLower);
+      const titleHit = (meta?.title || snap?.title || '').toLowerCase().includes(qLower);
       const wsHit = wsName.toLowerCase().includes(qLower);
       const idHit = convId.toLowerCase().includes(qLower);
       const ftsHit = ftsMatches ? ftsMatches.has(convId) : false;
@@ -580,11 +625,15 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
     sessionCards.push({
       conversationId: convId,
       source,
-      title: meta?.title || (source === 'cli' ? `CLI · ${convId.slice(0, 8)}` : convId.slice(0, 8)),
+      retained: Boolean(retained),
+      title:
+        meta?.title ||
+        snap?.title ||
+        (source === 'cli' ? `CLI · ${convId.slice(0, 8)}` : convId.slice(0, 8)),
       workspaceName: wsName,
-      workspacePath: meta?.workspacePath || '',
+      workspacePath: meta?.workspacePath || snap?.workspacePath || '',
       status: meta?.status || 'idle',
-      lastModifiedMs: meta?.lastModifiedMs || rollup.lastTs || rollup.mtimeMs,
+      lastModifiedMs: meta?.lastModifiedMs || snap?.lastModifiedMs || rollup.lastTs || rollup.mtimeMs,
       lastModel: rollup.lastModel || '',
       modelDisplayName: modelInfo.displayName,
       modelFamily: modelInfo.id,
@@ -770,6 +819,17 @@ async function buildSessionDetail(
   const meta = summaries.byId.get(safeId) || null;
   const parsed = store.getParsedTranscript(safeId, { preferFull: false });
   if (!parsed) {
+    const cached = typeof store.getCachedRecord === 'function' ? store.getCachedRecord(safeId) : null;
+    if (cached?.summary) {
+      return {
+        found: false,
+        retained: true,
+        removedAt: cached.removedAt,
+        conversationId: safeId,
+        title: meta?.title || cached.meta?.title || safeId.slice(0, 8),
+        reason: 'Transcript removed from host; historical summary statistics are retained',
+      };
+    }
     return {
       found: false,
       conversationId: safeId,

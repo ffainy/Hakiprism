@@ -432,6 +432,7 @@ export interface SessionFleetData {
 export interface OverviewSessionCard {
   conversationId: string;
   source?: 'desktop' | 'cli';
+  retained?: boolean;
   title: string;
   workspaceName: string;
   workspacePath: string;
@@ -489,6 +490,7 @@ export interface OverviewData {
     incrementalAppended?: number;
     skipped: number;
     removed: number;
+    retained?: number;
     durationMs: number;
   };
   kpi: {

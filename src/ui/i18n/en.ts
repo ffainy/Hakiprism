@@ -156,6 +156,8 @@ export const en = {
   'sessions.sort.peak': 'Sort: Peak Context',
   'sessions.empty': 'No conversations match current filters.',
   'sessions.subagents': '+{count} agents',
+  'sessions.retainedBadge': 'Retained',
+  'sessions.retainedTooltip': 'Deleted from host — historical stats kept independently in Hakiprism',
   'sessions.tokens': '{tokens} tok',
   'sessions.cachePct': '{pct}% cache',
   'sessions.cacheNa': 'cache n/a',
@@ -503,6 +505,7 @@ export const en = {
 
   // Core-generated text (localized at render time)
   'core.reason.transcriptNotYetWritten': 'Transcript not yet written for this conversation',
+  'core.reason.transcriptRemovedRetained': 'Transcript removed from host; historical summary statistics are retained',
   'core.reason.emptyBlob': 'Empty gen_metadata blob',
   'core.reason.invalidWire': 'Invalid protobuf wire framing',
   'core.reason.noChatModel': 'No chat_model payload in gen_metadata',

@@ -17,7 +17,7 @@ import {
   summarizeTranscriptFile,
 } from './transcript.mjs';
 
-export const INDEX_SCHEMA_VERSION = 6;
+export const INDEX_SCHEMA_VERSION = 7;
 const LRU_MAX_ENTRIES = 3;
 const LRU_IDLE_MS = 5 * 60_000;
 const REQUEST_LOG_PER_SESSION_CAP = 1000;
@@ -48,6 +48,12 @@ const REQUEST_LOG_DDL = `
     error_kind TEXT NOT NULL DEFAULT '',
     cost_usd REAL NOT NULL DEFAULT 0,
     pricing_source TEXT NOT NULL DEFAULT '',
+    response_model TEXT NOT NULL DEFAULT '',
+    response_model_full TEXT NOT NULL DEFAULT '',
+    routing_kind TEXT NOT NULL DEFAULT 'unknown',
+    routing_badge TEXT NOT NULL DEFAULT '',
+    service_tier TEXT NOT NULL DEFAULT '',
+    is_buffered_tail INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, step_index)
   );
   CREATE INDEX IF NOT EXISTS idx_request_log_created ON request_log(created_ms DESC);
@@ -77,8 +83,10 @@ function writeRequestRows(db, conversationId, requests, { source = 'desktop', fu
         input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
         thinking_output_tokens, response_output_tokens, context_total, max_context_tokens,
         ttft_ms, streaming_ms, total_ms, tps, rate_status, rate_reasons_json,
-        retry_count, error_kind, cost_usd, pricing_source
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        retry_count, error_kind, cost_usd, pricing_source,
+        response_model, response_model_full, routing_kind, routing_badge,
+        service_tier, is_buffered_tail
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const rec of list) {
       if (!rec || !Number.isInteger(rec.stepIndex)) continue;
@@ -107,6 +115,12 @@ function writeRequestRows(db, conversationId, requests, { source = 'desktop', fu
         rec.errorKind || '',
         rec.costUsd || 0,
         rec.pricingSource || '',
+        rec.responseModel || '',
+        rec.responseModelFull || '',
+        rec.routingKind || 'unknown',
+        rec.routingBadge || '',
+        rec.serviceTier || '',
+        rec.isBufferedTail ? 1 : 0,
       );
     }
   }
@@ -200,11 +214,53 @@ export class HakiprismIndexStore {
       }
     }
 
-    // Additive columns for existing v6 DBs (never drops historical rows).
+    // Additive columns for existing v6+ DBs (never drops historical rows).
     this.#ensureSessionIndexColumns(db);
+    this.#ensureRequestLogColumns(db);
 
     this.#db = db;
     return db;
+  }
+
+  #ensureRequestLogColumns(db) {
+    const specs = [
+      ['response_model', "TEXT NOT NULL DEFAULT ''"],
+      ['response_model_full', "TEXT NOT NULL DEFAULT ''"],
+      ['routing_kind', "TEXT NOT NULL DEFAULT 'unknown'"],
+      ['routing_badge', "TEXT NOT NULL DEFAULT ''"],
+      ['service_tier', "TEXT NOT NULL DEFAULT ''"],
+      ['is_buffered_tail', 'INTEGER NOT NULL DEFAULT 0'],
+    ];
+    const existing = new Set(
+      db
+        .prepare('PRAGMA table_info(request_log)')
+        .all()
+        .map((c) => c.name),
+    );
+    if (specs.every(([name]) => existing.has(name))) return;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const recheck = new Set(
+        db
+          .prepare('PRAGMA table_info(request_log)')
+          .all()
+          .map((c) => c.name),
+      );
+      for (const [name, ddl] of specs) {
+        if (!recheck.has(name)) {
+          db.exec(`ALTER TABLE request_log ADD COLUMN ${name} ${ddl}`);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback errors
+      }
+      throw err;
+    }
   }
 
   #ensureSessionIndexColumns(db) {
@@ -727,7 +783,9 @@ export class HakiprismIndexStore {
         output_tokens = ?, thinking_output_tokens = ?, response_output_tokens = ?,
         context_total = ?, max_context_tokens = ?, ttft_ms = ?, streaming_ms = ?,
         total_ms = ?, tps = ?, rate_status = ?, rate_reasons_json = ?,
-        retry_count = ?, error_kind = ?, cost_usd = ?, pricing_source = ?
+        retry_count = ?, error_kind = ?, cost_usd = ?, pricing_source = ?,
+        response_model = ?, response_model_full = ?, routing_kind = ?,
+        routing_badge = ?, service_tier = ?, is_buffered_tail = ?
       WHERE conversation_id = ? AND step_index = ?
     `);
     db.exec('BEGIN');
@@ -754,6 +812,12 @@ export class HakiprismIndexStore {
           rec.errorKind || '',
           rec.costUsd || 0,
           rec.pricingSource || '',
+          rec.responseModel || '',
+          rec.responseModelFull || '',
+          rec.routingKind || 'unknown',
+          rec.routingBadge || '',
+          rec.serviceTier || '',
+          rec.isBufferedTail ? 1 : 0,
           conversationId,
           rec.stepIndex,
         );

@@ -42,6 +42,12 @@ const REQUEST_LOG_DDL = `
     error_kind TEXT NOT NULL DEFAULT '',
     cost_usd REAL NOT NULL DEFAULT 0,
     pricing_source TEXT NOT NULL DEFAULT '',
+    response_model TEXT NOT NULL DEFAULT '',
+    response_model_full TEXT NOT NULL DEFAULT '',
+    routing_kind TEXT NOT NULL DEFAULT 'unknown',
+    routing_badge TEXT NOT NULL DEFAULT '',
+    service_tier TEXT NOT NULL DEFAULT '',
+    is_buffered_tail INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (conversation_id, step_index)
   );
   CREATE INDEX IF NOT EXISTS idx_request_log_created ON request_log(created_ms DESC);

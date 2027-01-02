@@ -198,6 +198,11 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
                 <span>{ctx.currentModel}</span>
                 {ctx.modelSwitches.length > 0 &&
                   t('stats.context.modelSwitches', { count: ctx.modelSwitches.length })}
+                {ctx.variantSwitched && (
+                  <span class="hp-pill tone-warn" title={t('stats.context.variantSwitchedTooltip')}>
+                    {t('stats.context.variantSwitched')}
+                  </span>
+                )}
               </dd>
             </div>
           </dl>
@@ -400,7 +405,18 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           <dl class="hp-kv-list">
             <div class="hp-kv">
               <dt>{t('stats.timing.medianTtft')}</dt>
-              <dd>{fmtMs(time.medianTtftMs)}</dd>
+              <dd
+                title={
+                  (time.bufferedTtftCount || 0) > 0
+                    ? t('stats.timing.ttftBufferedTooltip', { buffered: time.bufferedTtftCount || 0 })
+                    : undefined
+                }
+              >
+                {fmtMs(time.p50TtftMs ?? time.medianTtftMs)}
+                {time.p90TtftMs !== null && time.p90TtftMs !== undefined
+                  ? ` · P90 ${fmtMs(time.p90TtftMs)}`
+                  : ''}
+              </dd>
             </div>
             <div class="hp-kv">
               <dt>

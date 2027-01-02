@@ -559,20 +559,35 @@ function readJsonFile(filePath) {
   return JSON.parse(raw);
 }
 
+const RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RETRY_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+
 function atomicWriteJson(filePath, value) {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const rand = Math.random().toString(16).slice(2, 8);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${rand}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-  try {
-    renameSync(tmpPath, filePath);
-  } catch (err) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
-      unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup errors
+      renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!RETRYABLE_FS_CODES.has(err?.code || '') || attempt >= 4) break;
+      try {
+        Atomics.wait(RETRY_WAIT_BUF, 0, 0, 15 * 2 ** attempt);
+      } catch {
+        // ignore if wait is disallowed
+      }
     }
-    throw err;
   }
+  try {
+    unlinkSync(tmpPath);
+  } catch {
+    // ignore cleanup errors
+  }
+  throw lastErr;
 }
 
 function withLifecycleLock(lockPath, fn) {

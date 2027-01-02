@@ -32,6 +32,22 @@ export function resetLsClientState() {
   LS_STATE.restrictedUntil.clear();
 }
 
+const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
+
+export function detectLeakedEnvProxy(env = process.env) {
+  const vars = PROXY_ENV_KEYS.filter((k) => typeof env?.[k] === 'string' && env[k].trim().length > 0);
+  if (vars.length === 0) return { leaked: false, vars: [] };
+  const noProxyRaw = String(env?.NO_PROXY || env?.no_proxy || '').toLowerCase();
+  const entries = noProxyRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const covers = (host) =>
+    entries.some((e) => e === '*' || e === host || (e.startsWith('.') && host.endsWith(e)));
+  const loopbackSafe = covers('127.0.0.1') && covers('localhost');
+  return { leaked: !loopbackSafe, vars };
+}
+
 export function getLsClientDiagnostics() {
   return {
     endpointKey: LS_STATE.endpointKey,
@@ -41,6 +57,7 @@ export function getLsClientDiagnostics() {
     restrictedMethods: [...LS_STATE.restrictedUntil.entries()]
       .filter(([, until]) => until > Date.now())
       .map(([m]) => m),
+    leakedEnvProxy: detectLeakedEnvProxy(),
   };
 }
 
@@ -197,7 +214,7 @@ export async function callLsRpc(
         port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
         path: `${parsedUrl.pathname}${parsedUrl.search}`,
         method: 'POST',
-        agent: largeStream ? false : undefined,
+        agent: false,
         headers,
       },
       (res) => {
@@ -412,6 +429,11 @@ export function fetchGeneratorMetadataFromList(list) {
       stepIndices,
       primaryStepIndex: stepIndices[0] ?? -1,
       model: cm.responseModel || usage.model || cm.model || '',
+      requestedModel: String(cm.model || cm.modelDisplayName || usage.model || ''),
+      responseModel: String(cm.responseModel || ''),
+      responseModelFull: String(cm.responseModelFull || ''),
+      modelEnum: cm.modelEnum ?? usage.modelEnum ?? null,
+      serviceTier: String(usage.serviceTier || cm.serviceTier || ''),
       modelDisplayName: cm.modelDisplayName || cm.responseModel || '',
       apiProvider: String(usage.apiProvider || ''),
       responseId: String(usage.responseId || ''),

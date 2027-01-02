@@ -237,9 +237,9 @@ test('requestLog.query supports session/global filters, pagination, incremental 
         const migrateStore = new HakiprismIndexStore(dbPath);
         try {
           const db = migrateStore.getDatabase();
-          assert.equal(INDEX_SCHEMA_VERSION, 6);
+          assert.equal(INDEX_SCHEMA_VERSION, 7);
           const ver = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
-          assert.equal(Number(ver?.value), 6);
+          assert.equal(Number(ver?.value), 7);
           const oldIdx = db.prepare('SELECT COUNT(*) AS c FROM session_index').get();
           assert.equal(Number(oldIdx?.c), 0);
           const keptQuota = db

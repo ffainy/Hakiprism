@@ -211,10 +211,21 @@ export function decodeGenMetadataBlob(buf) {
   const sysPromptField = gm1.find((f) => f.field === 1 && f.wire === 2);
   const systemPromptFull = sysPromptField ? decodeString(buf, sysPromptField) : '';
 
+  const modelEnumField = gm1.find((f) => f.field === 3 && f.wire === 0);
   const modelField = gm1.find((f) => f.field === 19 && f.wire === 2);
   const modelDisplayField = gm1.find((f) => f.field === 21 && f.wire === 2);
+  const responseModelFullField = gm1.find((f) => f.field === 22 && f.wire === 2);
+  const usageField = gm1.find((f) => f.field === 4 && f.wire === 2);
+  const modelEnum = modelEnumField ? modelEnumField.value : null;
   const responseModel = modelField ? decodeString(buf, modelField) : '';
   const modelDisplayName = modelDisplayField ? decodeString(buf, modelDisplayField) : '';
+  const responseModelFull = responseModelFullField ? decodeString(buf, responseModelFullField) : '';
+  let serviceTier = '';
+  if (usageField) {
+    const uFields = parseWireFields(buf, usageField.start, usageField.end);
+    const tierF = uFields?.find((f) => f.field === 13 && f.wire === 2);
+    if (tierF) serviceTier = decodeString(buf, tierF);
+  }
 
   // Native prompt sections (gm.1.16)
   const rawSections = [];
@@ -309,6 +320,9 @@ export function decodeGenMetadataBlob(buf) {
     available,
     reason: available ? null : 'Latest gen_metadata appears trimmed (no full system prompt or tool schema)',
     responseModel,
+    responseModelFull,
+    modelEnum,
+    serviceTier,
     modelDisplayName,
     blobBytes: buf.length,
     systemPromptChars: systemPromptFull.length,
@@ -375,6 +389,83 @@ export function readLatestPromptAudit(conversationId) {
       reason: `Failed to read conversation DB: ${err instanceof Error ? err.message : String(err)}`,
       conversationId,
     };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Lightweight scalar-only decoder for `gen_metadata` blobs.
+ * Extracts only routing fields (`f3/f19/f21/f22` and `usage.13`), skipping
+ * large system prompts and tool schemas for fast bulk scans.
+ */
+export function decodeGenMetadataSummary(buf) {
+  if (!(buf instanceof Uint8Array) || buf.length === 0) return null;
+  const rootFields = parseWireFields(buf, 0, buf.length);
+  if (!rootFields) return null;
+  const f1 = rootFields.find((f) => f.field === 1 && f.wire === 2);
+  if (!f1) return null;
+  const gm1 = parseWireFields(buf, f1.start, f1.end);
+  if (!gm1) return null;
+
+  let modelEnum = null;
+  let responseModel = '';
+  let modelDisplayName = '';
+  let responseModelFull = '';
+  let serviceTier = '';
+
+  for (const fld of gm1) {
+    if (fld.field === 3 && fld.wire === 0) {
+      modelEnum = fld.value;
+    } else if (fld.field === 19 && fld.wire === 2 && fld.length <= 256) {
+      responseModel = decodeString(buf, fld);
+    } else if (fld.field === 21 && fld.wire === 2 && fld.length <= 256) {
+      modelDisplayName = decodeString(buf, fld);
+    } else if (fld.field === 22 && fld.wire === 2 && fld.length <= 512) {
+      responseModelFull = decodeString(buf, fld);
+    } else if (fld.field === 4 && fld.wire === 2) {
+      const uFields = parseWireFields(buf, fld.start, fld.end);
+      const tierF = uFields?.find((f) => f.field === 13 && f.wire === 2 && f.length <= 128);
+      if (tierF) serviceTier = decodeString(buf, tierF);
+    }
+  }
+
+  return {
+    modelEnum,
+    modelDisplayName,
+    responseModel,
+    responseModelFull,
+    serviceTier,
+  };
+}
+
+/**
+ * Reads lightweight routing summaries for every `gen_metadata` row in a
+ * conversation DB. Always fails soft returning `[]`.
+ */
+export function readConversationModelRouting(conversationId) {
+  const dbPath = getConversationDbPath(conversationId);
+  if (!dbPath || !existsSync(dbPath)) return [];
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const hasTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='gen_metadata'")
+      .get();
+    if (!hasTable) return [];
+    const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
+    const out = [];
+    for (const r of rows) {
+      const summary = decodeGenMetadataSummary(r.data);
+      if (summary) out.push({ idx: Number(r.idx), ...summary });
+    }
+    return out;
+  } catch {
+    return [];
   } finally {
     try {
       db?.close();

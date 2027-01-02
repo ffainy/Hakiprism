@@ -20,6 +20,13 @@ export interface TimelinePoint {
   turn: number;
   createdAt: string;
   model: string;
+  requestedModel?: string;
+  responseModel?: string;
+  responseModelFull?: string;
+  modelEnum?: number | null;
+  serviceTier?: string;
+  routingKind?: 'matched' | 'variant' | 'mismatch' | 'unknown';
+  routingBadge?: string;
   modelDisplayName: string;
   modelColor: string;
   inputTokens: number;
@@ -39,6 +46,7 @@ export interface TimelinePoint {
   streamingMs: number;
   totalModelMs: number;
   tps: number;
+  isBufferedTail?: boolean;
   rateStatus?: 'ok' | 'unreliable' | 'missing';
   rateReasons?: string[];
   retryCount?: number;
@@ -128,6 +136,18 @@ export interface SessionDetailData {
     commandCount: number;
     hasFamily: boolean;
     subagentCount: number;
+    routingKind?: 'matched' | 'variant' | 'mismatch' | 'unknown';
+    routingBadge?: string;
+    variantSwitched?: boolean;
+    responseModelSummary?: {
+      total: number;
+      matched: number;
+      variant: number;
+      mismatch: number;
+      unknown: number;
+      variantSwitched: boolean;
+      breakdown: Array<{ model: string; count: number }>;
+    };
   };
   tokenStats?: {
     inputTokens: number;
@@ -154,6 +174,14 @@ export interface SessionDetailData {
     toolCumulativeMs?: number;
     gapMs: number;
     medianTtftMs: number;
+    avgTtftMs?: number | null;
+    p50TtftMs?: number | null;
+    p90TtftMs?: number | null;
+    lastTtftMs?: number | null;
+    genuineTtftCount?: number;
+    bufferedTtftCount?: number;
+    ttftBasis?: 'genuine' | 'buffered' | 'none';
+    rateVersion?: number;
     medianTps: number;
     avgTps?: number;
     latestTps?: number | null;
@@ -670,6 +698,12 @@ export interface RequestLogRow {
   createdMs: number;
   model: string;
   modelDisplayName: string;
+  responseModel?: string;
+  responseModelFull?: string;
+  routingKind?: 'matched' | 'variant' | 'mismatch' | 'unknown';
+  routingBadge?: string;
+  serviceTier?: string;
+  isBufferedTail?: boolean;
   inputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
@@ -705,7 +739,14 @@ export interface RequestLogSummary {
   fallbackTokens: number;
   overrideTokens: number;
   avgTtftMs: number | null;
+  p50TtftMs?: number | null;
+  p90TtftMs?: number | null;
+  genuineTtftCount?: number;
+  bufferedTtftCount?: number;
+  ttftBasis?: 'genuine' | 'buffered' | 'none';
   avgTps: number | null;
+  variantCount?: number;
+  mismatchCount?: number;
 }
 
 export interface RequestLogResponse {

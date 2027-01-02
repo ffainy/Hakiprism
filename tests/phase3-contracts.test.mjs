@@ -180,10 +180,10 @@ test('contract: SQLite v5->v6 migration preserves sibling tables and tolerates c
     try {
       const dbA = storeA.getDatabase();
       const dbB = storeB.getDatabase();
-      assert.equal(INDEX_SCHEMA_VERSION, 6);
+      assert.equal(INDEX_SCHEMA_VERSION, 7);
       assert.equal(
         Number(dbA.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value),
-        6,
+        7,
       );
       const tables = new Set(
         dbA

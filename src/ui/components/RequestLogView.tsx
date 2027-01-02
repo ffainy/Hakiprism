@@ -17,6 +17,7 @@ import {
 type RangeKey = 'today' | '7d' | '30d' | 'all';
 type CacheFilterKey = 'all' | 'hot' | 'warm' | 'miss';
 type SourceFilterKey = 'all' | 'desktop' | 'cli';
+type RoutingFilterKey = 'all' | 'non_matched';
 
 interface RequestLogViewProps {
   transport: PrismTransport;
@@ -62,6 +63,7 @@ export function RequestLogView({
   const [toDate, setToDate] = useState<string>('');
   const [modelFilter, setModelFilter] = useState<string>('');
   const [cacheFilter, setCacheFilter] = useState<CacheFilterKey>('all');
+  const [routingFilter, setRoutingFilter] = useState<RoutingFilterKey>('all');
   const [sourceFilter, setSourceFilter] = useState<SourceFilterKey>('all');
   const [page, setPage] = useState<number>(1);
   const [data, setData] = useState<RequestLogResponse | null>(null);
@@ -74,6 +76,7 @@ export function RequestLogView({
     try {
       const params: Record<string, unknown> = {
         cacheFilter,
+        routingFilter,
         page,
         pageSize: PAGE_SIZE,
       };
@@ -93,7 +96,7 @@ export function RequestLogView({
     } finally {
       setLoading(false);
     }
-  }, [transport, conversationId, range, fromDate, toDate, modelFilter, cacheFilter, sourceFilter, page]);
+  }, [transport, conversationId, range, fromDate, toDate, modelFilter, cacheFilter, routingFilter, sourceFilter, page]);
 
   useEffect(() => {
     void fetchLog();
@@ -101,7 +104,7 @@ export function RequestLogView({
 
   useEffect(() => {
     setPage(1);
-  }, [conversationId, range, fromDate, toDate, modelFilter, cacheFilter, sourceFilter]);
+  }, [conversationId, range, fromDate, toDate, modelFilter, cacheFilter, routingFilter, sourceFilter]);
 
   const summary = data?.summary;
   const totalPages = data ? Math.max(1, Math.ceil(data.total / Math.max(1, data.pageSize))) : 1;
@@ -194,6 +197,16 @@ export function RequestLogView({
 
             <select
               class="hp-select"
+              value={routingFilter}
+              aria-label={t('reqLog.routing.all')}
+              onChange={(e) => setRoutingFilter((e.target as HTMLSelectElement).value as RoutingFilterKey)}
+            >
+              <option value="all">{t('reqLog.routing.all')}</option>
+              <option value="non_matched">{t('reqLog.routing.nonMatched')}</option>
+            </select>
+
+            <select
+              class="hp-select"
               value={sourceFilter}
               aria-label={t('reqLog.source.all')}
               onChange={(e) => setSourceFilter((e.target as HTMLSelectElement).value as SourceFilterKey)}
@@ -231,10 +244,21 @@ export function RequestLogView({
               </button>
             ))}
           </div>
-          <button type="button" class="hp-btn" onClick={() => void fetchLog()} disabled={loading}>
-            <IconRefresh size={14} class={loading ? 'hp-spin' : ''} />
-            <span>{loading ? t('overview.syncing') : t('overview.refresh')}</span>
-          </button>
+          <div class="hp-toolbar-inline">
+            <select
+              class="hp-select"
+              value={routingFilter}
+              aria-label={t('reqLog.routing.all')}
+              onChange={(e) => setRoutingFilter((e.target as HTMLSelectElement).value as RoutingFilterKey)}
+            >
+              <option value="all">{t('reqLog.routing.all')}</option>
+              <option value="non_matched">{t('reqLog.routing.nonMatched')}</option>
+            </select>
+            <button type="button" class="hp-btn" onClick={() => void fetchLog()} disabled={loading}>
+              <IconRefresh size={14} class={loading ? 'hp-spin' : ''} />
+              <span>{loading ? t('overview.syncing') : t('overview.refresh')}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -297,7 +321,19 @@ export function RequestLogView({
             </div>
             <strong class="hp-kpi-val">≈{fmtUsd(summary.costUsd)}</strong>
           </div>
-          <div class="hp-kpi-card compact">
+          <div
+            class="hp-kpi-card compact"
+            title={
+              summary.p50TtftMs !== null && summary.p50TtftMs !== undefined
+                ? t('reqLog.ttftBucketTooltip', {
+                    genuine: summary.genuineTtftCount ?? 0,
+                    buffered: summary.bufferedTtftCount ?? 0,
+                    p50: summary.p50TtftMs !== null && summary.p50TtftMs !== undefined ? fmtMs(summary.p50TtftMs) : '—',
+                    p90: summary.p90TtftMs !== null && summary.p90TtftMs !== undefined ? fmtMs(summary.p90TtftMs) : '—',
+                  })
+                : undefined
+            }
+          >
             <div class="hp-kpi-top">
               <div class="hp-kpi-title">
                 <span class="hp-icon-tile sm tone-purple">
@@ -307,6 +343,11 @@ export function RequestLogView({
               </div>
             </div>
             <strong class="hp-kpi-val">{summary.avgTtftMs !== null ? fmtMs(summary.avgTtftMs) : '—'}</strong>
+            {summary.p50TtftMs !== null && summary.p50TtftMs !== undefined && (
+              <span class="hp-kpi-sub">
+                P50 {fmtMs(summary.p50TtftMs)} · P90 {summary.p90TtftMs !== null && summary.p90TtftMs !== undefined ? fmtMs(summary.p90TtftMs) : '—'}
+              </span>
+            )}
           </div>
           <div class="hp-kpi-card compact">
             <div class="hp-kpi-top">
@@ -429,6 +470,21 @@ export function RequestLogView({
                         <span class="hp-req-model" title={row.model}>
                           {row.modelDisplayName}
                         </span>
+                        {(row.routingKind === 'variant' || row.routingKind === 'mismatch') && (
+                          <span
+                            class={`hp-pill hp-req-retry ${row.routingKind === 'mismatch' ? 'tone-err' : 'tone-warn'}`}
+                            title={t('reqLog.routing.tooltip', {
+                              requested: row.model || '—',
+                              response: row.responseModelFull || row.responseModel || '—',
+                              tier: row.serviceTier ? ` · ${row.serviceTier}` : '',
+                            })}
+                          >
+                            {row.routingBadge ||
+                              (row.routingKind === 'mismatch'
+                                ? t('reqLog.routing.mismatch')
+                                : t('reqLog.routing.variant'))}
+                          </span>
+                        )}
                       </td>
                       <td
                         class="hp-mono hp-col-num"

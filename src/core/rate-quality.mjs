@@ -1,17 +1,21 @@
 /**
- * Summary-only TPS timing quality checks and anomaly quarantine.
+ * Summary-only TPS timing quality checks, buffered tail-flush quarantine,
+ * and dual-bucket TTFT percentile summaries.
  *
  * Keeps token counts, cache hit rates, and TTFT intact while quarantining
  * unreliable output-speed samples (e.g., retry-scope mismatches, tiny tool-only
- * streams after long TTFT, or sub-1s MAD outliers).
+ * streams after long TTFT, buffered tail flushes, auxiliary compaction steps,
+ * or sub-1s MAD outliers).
  */
 
-export const RATE_VERSION = 2;
+export const RATE_VERSION = 3;
 export const RATE_REASONS = [
   'token-scope',
   'duplicate-scope',
   'retry-scope',
   'short-tool-window',
+  'buffered-tail-flush',
+  'auxiliary-step',
   'short-outlier',
   'nonfinite-rate',
 ];
@@ -23,27 +27,74 @@ function calcMedian(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function calcPercentile(sorted, pct) {
+  if (!sorted.length) return null;
+  if (sorted.length === 1) return Math.round(sorted[0] * 10) / 10;
+  const rank = (pct / 100) * (sorted.length - 1);
+  const lo = Math.floor(rank);
+  const hi = Math.ceil(rank);
+  const val = lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
+  return Math.round(val * 10) / 10;
+}
+
 /**
- * Classifies TPS samples in-place, adding quarantine reasons, `outlier`, and `status`.
- *
- * Each sample shape:
- * {
- *   responseTokens: number | null,
- *   durationSec: number,
- *   ttftSec: number,
- *   tps: number | null,
- *   toolOnly: boolean,
- *   profile: string,
- *   basis: 'response' | 'all-output',
- *   reasons: string[],
- * }
+ * Detects buffered tail-flush responses where >= 500 output tokens arrive in
+ * under 1.5s and represent less than 6% of total request wall duration.
+ */
+export function isBufferedTailFlush({ outputTokens, streamingMs, totalMs }) {
+  return Boolean(
+    typeof totalMs === 'number' &&
+      totalMs > 0 &&
+      typeof streamingMs === 'number' &&
+      streamingMs >= 0 &&
+      streamingMs < 1500 &&
+      streamingMs / totalMs < 0.06 &&
+      (outputTokens || 0) >= 500,
+  );
+}
+
+/**
+ * Classifies TPS samples in-place, adding quarantine reasons, `isBufferedTail`,
+ * `outlier`, and `status`.
  */
 export function classifyRates(samples) {
   if (!Array.isArray(samples) || samples.length === 0) return samples || [];
 
-  const profiles = new Map();
+  // Pre-pass: flag auxiliary steps and buffered tail flushes BEFORE building
+  // per-profile median/MAD baselines so poisoned spikes cannot skew MAD limits.
   for (const sample of samples) {
     if (!Array.isArray(sample.reasons)) sample.reasons = [];
+    if (sample.auxiliary === true && !sample.reasons.includes('auxiliary-step')) {
+      sample.reasons.push('auxiliary-step');
+    }
+
+    const streamingMs =
+      typeof sample.streamingMs === 'number'
+        ? sample.streamingMs
+        : sample.durationSec > 0
+          ? sample.durationSec * 1000
+          : null;
+    const totalMs =
+      typeof sample.totalMs === 'number' && sample.totalMs > 0
+        ? sample.totalMs
+        : (typeof sample.ttftSec === 'number' && sample.ttftSec >= 0 ? sample.ttftSec : 0) * 1000 +
+          (streamingMs !== null && streamingMs >= 0 ? streamingMs : 0);
+    const outputTokens =
+      typeof sample.outputTokens === 'number'
+        ? sample.outputTokens
+        : typeof sample.responseTokens === 'number'
+          ? sample.responseTokens
+          : 0;
+
+    const buffered = isBufferedTailFlush({ outputTokens, streamingMs, totalMs });
+    sample.isBufferedTail = buffered;
+    if (buffered && !sample.reasons.includes('buffered-tail-flush')) {
+      sample.reasons.push('buffered-tail-flush');
+    }
+  }
+
+  const profiles = new Map();
+  for (const sample of samples) {
     if (sample.reasons.length || !(sample.durationSec >= 1) || !(sample.tps > 0)) continue;
     const key = sample.profile || 'default';
     let arr = profiles.get(key);
@@ -101,6 +152,59 @@ export function classifyRates(samples) {
   return samples;
 }
 
+/**
+ * Dual-bucket TTFT summary separating genuine streaming responses from buffered
+ * tail-flush responses. Prefers the `genuine` bucket when non-empty.
+ */
+export function summarizeTtftBuckets(samples) {
+  const list = Array.isArray(samples) ? samples : [];
+  const genuine = [];
+  const buffered = [];
+
+  for (const s of list) {
+    if (!s || typeof s !== 'object') continue;
+    const rawMs =
+      typeof s.ttftMs === 'number' && Number.isFinite(s.ttftMs)
+        ? s.ttftMs
+        : typeof s.ttftSec === 'number' && Number.isFinite(s.ttftSec)
+          ? s.ttftSec * 1000
+          : null;
+    if (rawMs === null || rawMs <= 0) continue;
+    if (s.isBufferedTail) buffered.push(rawMs);
+    else genuine.push(rawMs);
+  }
+
+  const useGenuine = genuine.length > 0;
+  const active = useGenuine ? genuine : buffered;
+  const ttftBasis = useGenuine ? 'genuine' : buffered.length > 0 ? 'buffered' : 'none';
+
+  if (active.length === 0) {
+    return {
+      avgTtftMs: null,
+      p50TtftMs: null,
+      p90TtftMs: null,
+      lastTtftMs: null,
+      genuineTtftCount: 0,
+      bufferedTtftCount: 0,
+      ttftBasis: 'none',
+    };
+  }
+
+  const sorted = [...active].sort((a, b) => a - b);
+  const sum = active.reduce((acc, v) => acc + v, 0);
+  const lastTtftMs = Math.round(active[active.length - 1] * 10) / 10;
+
+  return {
+    avgTtftMs: Math.round((sum / active.length) * 10) / 10,
+    p50TtftMs: calcPercentile(sorted, 50),
+    p90TtftMs: calcPercentile(sorted, 90),
+    lastTtftMs,
+    genuineTtftCount: genuine.length,
+    bufferedTtftCount: buffered.length,
+    ttftBasis,
+  };
+}
+
 export function summarizeRates(samples) {
   const list = Array.isArray(samples) ? samples : [];
   const accepted = list.filter((s) => s.status === 'ok');
@@ -145,6 +249,8 @@ export function summarizeRates(samples) {
       ? 'response'
       : 'all-output';
 
+  const ttft = summarizeTtftBuckets(list);
+
   return {
     rateVersion: RATE_VERSION,
     avgTps,
@@ -157,5 +263,6 @@ export function summarizeRates(samples) {
     warningCount,
     rateBasis,
     timingReasons,
+    ...ttft,
   };
 }

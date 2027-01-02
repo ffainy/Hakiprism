@@ -19,13 +19,17 @@ This document is the canonical reference for every number Hakiprism displays. Wh
 - **TTFT** (`ttftMs`) and **streaming duration** (`streamingMs`) come from local Language Server metadata (`GetCascadeTrajectoryGeneratorMetadata`). Transcripts without LS metadata leave timing fields `null`.
 - **TPS numerator** prefers `responseOutputTokens` (thinking tokens are usually generated before TTFT and are excluded from streaming duration). Fallbacks: `max(0, outputTokens - thinkingOutputTokens)`, then `outputTokens` (basis marked `response` vs `all-output`).
 - **Streaming TPS** = `responseTokens / (streamingMs / 1000)`.
-- **Six quarantine reasons** (`src/core/rate-quality.mjs`) isolate unreliable TPS while preserving token counts, cache rates and TTFT:
+- **Eight quarantine reasons** (`src/core/rate-quality.mjs`, `RATE_VERSION = 3`) isolate unreliable TPS while preserving token counts, cache rates and TTFT:
   1. `token-scope` — output split out of bounds (e.g., response + thinking > output).
   2. `duplicate-scope` — same `responseId`/`messageId` with contradictory usage signatures.
   3. `retry-scope` — `retryInfos` has >= 2 attempts with usage records whose output counts disagree (a single attempt is not a retry).
   4. `short-tool-window` — tool-only call (no text reply) with `duration < 1s`, `ttft >= 2s`, `ttft / duration >= 20`.
-  5. `short-outlier` — with >= 5 eligible (`>= 1s`) samples in the same `[apiProvider, model, basis]` profile, `limit = max(8 * median, median + 12 * MAD)`; sub-1s samples above `limit` are quarantined. Long samples (`>= 1s`) only receive an `outlier` warning.
-  6. `nonfinite-rate` — non-finite computed rate.
+  5. `buffered-tail-flush` — response delivered in `< 1.5s` representing `< 6%` of total duration with `outputTokens >= 500` (flagged `isBufferedTail` and excluded BEFORE MAD baseline fitting).
+  6. `auxiliary-step` — internal compaction/checkpoint summary call excluded from regular generation speed averages.
+  7. `short-outlier` — with >= 5 eligible (`>= 1s`) samples in the same `[apiProvider, model, basis]` profile, `limit = max(8 * median, median + 12 * MAD)`; sub-1s samples above `limit` are quarantined. Long samples (`>= 1s`) only receive an `outlier` warning.
+  8. `nonfinite-rate` — non-finite computed rate.
+- **Dual-bucket TTFT percentiles** (`summarizeTtftBuckets`): splits TTFT samples into `genuine` (`!isBufferedTail`) and `buffered` (`isBufferedTail`), reporting `avgTtftMs`, `p50TtftMs`, `p90TtftMs`, and `lastTtftMs` from `genuine` whenever non-empty (falling back to `buffered` only when all samples are buffered).
+- **Model routing taxonomy** (`src/core/model-routing.mjs`): compares requested vs response model (`matched`, `variant`, `mismatch`, `unknown`) using live LS RPC fields with lightweight `proto-wire` `gen_metadata` summary fallback (`f3/f19/f21/f22` + `usage.13`), tracking session-level `variantSwitched`.
 - **Aggregate average TPS** = `sum(eligible.responseTokens) / sum(eligible.duration)` (never the mean of rates).
 - **Latest request anomaly**: if the latest request is unreliable, `latestTps` is `null` and the UI shows `Timing uncertain` — it never substitutes an older request's rate.
 - **Parallel tool duration**: `toolWallMs` is the union of `[startedAt, completedAt]` intervals (`unionDurationMs`), preventing overlapping tools from collapsing `gapMs`; `toolCumulativeMs` is retained separately.

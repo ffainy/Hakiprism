@@ -17,7 +17,9 @@ import {
   fetchStreamContextWindowUsage,
   fetchTokenBase,
   fetchUserQuotaSummary,
+  getLsClientDiagnostics,
 } from './ls-client.mjs';
+import { classifyModelRouting, summarizeResponseModels } from './model-routing.mjs';
 import { getAgyPaths, getPluginVersion, resolvePluginDataDir, sanitizeConversationId } from './paths.mjs';
 import {
   buildPricingCatalog,
@@ -31,9 +33,9 @@ import {
   sanitizePricingOverrides,
   savePricingOverrides,
 } from './pricing.mjs';
-import { readLatestPromptAudit } from './proto-wire.mjs';
+import { readConversationModelRouting, readLatestPromptAudit } from './proto-wire.mjs';
 import { computeCycleWindow, computeQuotaPace, QuotaCalibrationEngine, windowMsForKind } from './quota.mjs';
-import { classifyRates, summarizeRates } from './rate-quality.mjs';
+import { classifyRates, RATE_VERSION, summarizeRates, summarizeTtftBuckets } from './rate-quality.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
 import { classifyToolName, isCompactionStepType, localDateKey } from './transcript.mjs';
 
@@ -175,6 +177,7 @@ function buildPingPayload(params, context, sqliteAvailable) {
       brainDir: paths.exists.brainDir,
       conversationsDir: paths.exists.conversationsDir,
     },
+    lsDiagnostics: getLsClientDiagnostics(),
   };
 }
 
@@ -838,14 +841,20 @@ async function buildSessionDetail(
     };
   }
 
-  const [lsMeta, promptAudit] = await Promise.all([
+  const [lsMeta, promptAudit, dbRoutingRows] = await Promise.all([
     lsMetaOverride
       ? Promise.resolve(lsMetaOverride)
       : skipLs
         ? Promise.resolve(null)
         : fetchGeneratorMetadata(safeId, { signal }),
     Promise.resolve(readLatestPromptAudit(safeId)),
+    Promise.resolve(readConversationModelRouting(safeId)),
   ]);
+  const dbRoutingByIdx = new Map();
+  for (const row of Array.isArray(dbRoutingRows) ? dbRoutingRows : []) {
+    dbRoutingByIdx.set(row.idx, row);
+  }
+  const dbRoutingList = Array.isArray(dbRoutingRows) ? dbRoutingRows : [];
 
   // Single pass to collect compaction/checkpoint step indices so internal summary calls
   // attached directly to compaction steps cannot mask post-compaction state.
@@ -1034,20 +1043,46 @@ async function buildSessionDetail(
             : null;
       const rateBasis = lsCall?.rateBasis || (hasExactSplit ? 'response' : 'all-output');
       const durationSec = streamingMs / 1000;
+      const totalModelMs = Math.round((ttftMs + streamingMs) * 10) / 10;
       const rawTps =
         responseTokensForTps !== null && durationSec > 0 ? responseTokensForTps / durationSec : null;
+      const isAuxiliaryStep = compactionIndices.has(s.stepIndex);
       const sample = {
         timelineIndex: timeline.length,
         responseTokens: responseTokensForTps,
+        outputTokens: outTok,
         durationSec,
+        streamingMs,
+        totalMs: totalModelMs,
+        ttftMs,
         ttftSec: ttftMs / 1000,
         tps: rawTps,
         toolOnly,
+        auxiliary: isAuxiliaryStep,
         basis: rateBasis,
         profile: JSON.stringify([lsCall?.apiProvider || '', modelInfo.canonicalKey || modelSlug, rateBasis]),
         reasons: Array.isArray(lsCall?.rateReasons) ? [...lsCall.rateReasons] : [],
       };
       rateSamples.push(sample);
+
+      // Dual-path routing classification: prefer live LS metadata, fall back to lightweight DB summary
+      const dbRoute =
+        dbRoutingByIdx.get(lsCall?.callIndex) ||
+        (timeline.length < dbRoutingList.length ? dbRoutingList[timeline.length] : null);
+      const requestedModel = String(
+        lsCall?.requestedModel || s.model || dbRoute?.modelDisplayName || modelSlug || '',
+      );
+      const responseModel = String(lsCall?.responseModel || dbRoute?.responseModel || '');
+      const responseModelFull = String(lsCall?.responseModelFull || dbRoute?.responseModelFull || '');
+      const modelEnum = lsCall?.modelEnum ?? dbRoute?.modelEnum ?? null;
+      const serviceTier = String(lsCall?.serviceTier || dbRoute?.serviceTier || '');
+      const routing = classifyModelRouting({
+        requestedModel,
+        modelDisplayName: lsCall?.modelDisplayName || dbRoute?.modelDisplayName || modelInfo.displayName,
+        responseModel,
+        responseModelFull,
+        modelEnum,
+      });
 
       const pointDateKey = s.createdMs > 0 ? localDateKey(s.createdMs) : '';
       const pointCostMeta = estimateCostWithMeta(
@@ -1130,6 +1165,13 @@ async function buildSessionDetail(
         turn: s.turn,
         createdAt: s.createdAt,
         model: modelSlug,
+        requestedModel,
+        responseModel,
+        responseModelFull,
+        modelEnum,
+        serviceTier,
+        routingKind: routing.kind,
+        routingBadge: routing.badge,
         modelDisplayName: lsCall?.modelDisplayName || modelInfo.displayName,
         modelColor: modelInfo.color,
         inputTokens: inTok,
@@ -1147,8 +1189,9 @@ async function buildSessionDetail(
         cacheHitRate,
         ttftMs,
         streamingMs,
-        totalModelMs: Math.round((ttftMs + streamingMs) * 10) / 10,
+        totalModelMs,
         tps: 0,
+        isBufferedTail: false,
         rateStatus: 'missing',
         rateReasons: [],
         costUsd: pointCostUsd,
@@ -1180,11 +1223,13 @@ async function buildSessionDetail(
     if (!pt) continue;
     pt.rateStatus = sample.status;
     pt.rateReasons = sample.reasons;
+    pt.isBufferedTail = Boolean(sample.isBufferedTail);
     pt.tps =
       sample.status === 'ok' && typeof sample.tps === 'number' && Number.isFinite(sample.tps)
         ? Math.round(sample.tps * 10) / 10
         : 0;
   }
+  const responseModelSummary = summarizeResponseModels(timeline);
 
   if (lsMeta && Array.isArray(lsMeta.calls) && lsMeta.calls.length > 0 && timeline.length > 0) {
     try {
@@ -1395,6 +1440,10 @@ async function buildSessionDetail(
       commandCount: activity.commandTotals.total,
       hasFamily,
       subagentCount: subagentChildren.length,
+      routingKind: activeContextPoint?.routingKind || 'unknown',
+      routingBadge: activeContextPoint?.routingBadge || '',
+      variantSwitched: responseModelSummary.variantSwitched,
+      responseModelSummary,
     },
     tokenStats: {
       inputTokens: totalInput,
@@ -1421,6 +1470,14 @@ async function buildSessionDetail(
       toolCumulativeMs: Math.round(totalToolCumulativeMs),
       gapMs: Math.round(gapMs),
       medianTtftMs: median(ttfts),
+      avgTtftMs: rateSummary.avgTtftMs,
+      p50TtftMs: rateSummary.p50TtftMs,
+      p90TtftMs: rateSummary.p90TtftMs,
+      lastTtftMs: rateSummary.lastTtftMs,
+      genuineTtftCount: rateSummary.genuineTtftCount,
+      bufferedTtftCount: rateSummary.bufferedTtftCount,
+      ttftBasis: rateSummary.ttftBasis,
+      rateVersion: RATE_VERSION,
       medianTps: rateSummary.medianTps,
       avgTps: rateSummary.avgTps,
       latestTps: rateSummary.latestTps,
@@ -1556,6 +1613,13 @@ export function buildRequestRowsFromTimeline(conversationId, timeline, { source 
       createdMs,
       model: pt.model || 'unknown',
       modelDisplayName: pt.modelDisplayName || classifyModel(pt.model).displayName,
+      requestedModel: pt.requestedModel || '',
+      responseModel: pt.responseModel || '',
+      responseModelFull: pt.responseModelFull || '',
+      routingKind: pt.routingKind || 'unknown',
+      routingBadge: pt.routingBadge || '',
+      serviceTier: pt.serviceTier || '',
+      isBufferedTail: Boolean(pt.isBufferedTail),
       inputTokens,
       cacheReadTokens,
       cacheWriteTokens,
@@ -1613,6 +1677,12 @@ function mapDbRequestRow(r) {
     createdMs: Number(r.created_ms || 0),
     model: r.model || '',
     modelDisplayName: classifyModel(r.model).displayName,
+    responseModel: String(r.response_model || ''),
+    responseModelFull: String(r.response_model_full || ''),
+    routingKind: String(r.routing_kind || 'unknown'),
+    routingBadge: String(r.routing_badge || ''),
+    serviceTier: String(r.service_tier || ''),
+    isBufferedTail: Boolean(r.is_buffered_tail),
     inputTokens,
     cacheReadTokens,
     cacheWriteTokens,
@@ -1648,8 +1718,11 @@ export function computeRequestSummary(rows) {
   let ttftCount = 0;
   let eligRespTokens = 0;
   let eligStreamMs = 0;
+  let variantCount = 0;
+  let mismatchCount = 0;
 
-  for (const r of Array.isArray(rows) ? rows : []) {
+  const list = Array.isArray(rows) ? rows : [];
+  for (const r of list) {
     const i = Number(r.inputTokens || 0);
     const cr = Number(r.cacheReadTokens || 0);
     const cw = Number(r.cacheWriteTokens || 0);
@@ -1671,11 +1744,14 @@ export function computeRequestSummary(rows) {
       eligRespTokens += Number(r.responseOutputTokens || 0);
       eligStreamMs += r.streamingMs;
     }
+    if (r.routingKind === 'variant') variantCount += 1;
+    else if (r.routingKind === 'mismatch') mismatchCount += 1;
   }
 
+  const ttftBuckets = summarizeTtftBuckets(list);
   const promptTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
   return {
-    requests: Array.isArray(rows) ? rows.length : 0,
+    requests: list.length,
     inputTokens,
     cacheReadTokens,
     cacheWriteTokens,
@@ -1686,8 +1762,15 @@ export function computeRequestSummary(rows) {
     unpricedTokens: fallbackTokens,
     fallbackTokens,
     overrideTokens,
-    avgTtftMs: ttftCount > 0 ? round1(ttftSum / ttftCount) : null,
+    avgTtftMs: ttftBuckets.avgTtftMs ?? (ttftCount > 0 ? round1(ttftSum / ttftCount) : null),
+    p50TtftMs: ttftBuckets.p50TtftMs,
+    p90TtftMs: ttftBuckets.p90TtftMs,
+    genuineTtftCount: ttftBuckets.genuineTtftCount,
+    bufferedTtftCount: ttftBuckets.bufferedTtftCount,
+    ttftBasis: ttftBuckets.ttftBasis,
     avgTps: eligStreamMs > 0 ? round1(eligRespTokens / (eligStreamMs / 1000)) : null,
+    variantCount,
+    mismatchCount,
   };
 }
 
@@ -1729,6 +1812,7 @@ function buildModelOptions(models) {
 async function queryRequestLog(params = {}, context = {}) {
   const store = context.store || sharedIndexStore;
   const cacheFilter = ['hot', 'warm', 'miss'].includes(params.cacheFilter) ? params.cacheFilter : 'all';
+  const routingFilter = ['non_matched'].includes(params.routingFilter) ? params.routingFilter : 'all';
   const sourceFilter = ['desktop', 'cli'].includes(params.source) ? params.source : 'all';
   const modelFilter = typeof params.model === 'string' && params.model.trim() ? params.model.trim() : null;
   const page = Math.max(1, Math.floor(Number(params.page || 1)) || 1);
@@ -1794,6 +1878,7 @@ async function queryRequestLog(params = {}, context = {}) {
     const filtered = baseScoped
       .filter((r) => !modelFilter || r.model === modelFilter)
       .filter((r) => cacheFilter === 'all' || r.cacheTier === cacheFilter)
+      .filter((r) => routingFilter === 'all' || r.routingKind === 'variant' || r.routingKind === 'mismatch')
       .sort((a, b) => b.createdMs - a.createdMs || b.stepIndex - a.stepIndex);
 
     const total = filtered.length;
@@ -1849,6 +1934,9 @@ async function queryRequestLog(params = {}, context = {}) {
       whereFiltered.push(`cache_read_tokens * 100 < ${denom} * 50`);
     }
   }
+  if (routingFilter === 'non_matched') {
+    whereFiltered.push("routing_kind IN ('variant', 'mismatch')");
+  }
 
   const whereSql = whereFiltered.length > 0 ? `WHERE ${whereFiltered.join(' AND ')}` : '';
   const agg = db
@@ -1865,10 +1953,20 @@ async function queryRequestLog(params = {}, context = {}) {
          COALESCE(SUM(CASE WHEN pricing_source = 'override' THEN input_tokens + cache_read_tokens + cache_write_tokens + output_tokens ELSE 0 END), 0) AS override_tokens,
          AVG(CASE WHEN ttft_ms IS NOT NULL THEN ttft_ms END) AS avg_ttft_ms,
          COALESCE(SUM(CASE WHEN rate_status = 'ok' AND streaming_ms > 0 THEN response_output_tokens ELSE 0 END), 0) AS elig_resp_tokens,
-         COALESCE(SUM(CASE WHEN rate_status = 'ok' AND streaming_ms > 0 THEN streaming_ms ELSE 0 END), 0) AS elig_stream_ms
+         COALESCE(SUM(CASE WHEN rate_status = 'ok' AND streaming_ms > 0 THEN streaming_ms ELSE 0 END), 0) AS elig_stream_ms,
+         COALESCE(SUM(CASE WHEN routing_kind = 'variant' THEN 1 ELSE 0 END), 0) AS variant_count,
+         COALESCE(SUM(CASE WHEN routing_kind = 'mismatch' THEN 1 ELSE 0 END), 0) AS mismatch_count
        FROM request_log ${whereSql}`,
     )
     .get(...filterParams);
+
+  const ttftSampleRows = db
+    .prepare(
+      `SELECT ttft_ms, is_buffered_tail FROM request_log ${whereSql}${whereSql ? ' AND' : ' WHERE'} ttft_ms IS NOT NULL AND ttft_ms > 0`,
+    )
+    .all(...filterParams)
+    .map((r) => ({ ttftMs: Number(r.ttft_ms), isBufferedTail: Boolean(r.is_buffered_tail) }));
+  const ttftBuckets = summarizeTtftBuckets(ttftSampleRows);
 
   const total = Number(agg?.requests || 0);
   const inputTokens = Number(agg?.input_tokens || 0);
@@ -1890,11 +1988,19 @@ async function queryRequestLog(params = {}, context = {}) {
     fallbackTokens: Number(agg?.fallback_tokens || 0),
     overrideTokens: Number(agg?.override_tokens || 0),
     avgTtftMs:
-      agg?.avg_ttft_ms !== null && agg?.avg_ttft_ms !== undefined
+      ttftBuckets.avgTtftMs ??
+      (agg?.avg_ttft_ms !== null && agg?.avg_ttft_ms !== undefined
         ? round1(Number(agg.avg_ttft_ms))
-        : null,
+        : null),
+    p50TtftMs: ttftBuckets.p50TtftMs,
+    p90TtftMs: ttftBuckets.p90TtftMs,
+    genuineTtftCount: ttftBuckets.genuineTtftCount,
+    bufferedTtftCount: ttftBuckets.bufferedTtftCount,
+    ttftBasis: ttftBuckets.ttftBasis,
     avgTps:
       eligStreamMs > 0 ? round1(Number(agg?.elig_resp_tokens || 0) / (eligStreamMs / 1000)) : null,
+    variantCount: Number(agg?.variant_count || 0),
+    mismatchCount: Number(agg?.mismatch_count || 0),
   };
 
   const offset = (page - 1) * pageSize;
@@ -2742,6 +2848,8 @@ async function buildHudSnapshot(params = {}, context = {}) {
       latestRateStatus: detail.timingStats.latestRateStatus,
       rateBasis: detail.timingStats.rateBasis,
       medianTtftMs: detail.timingStats.medianTtftMs,
+      p50TtftMs: detail.timingStats.p50TtftMs ?? null,
+      p90TtftMs: detail.timingStats.p90TtftMs ?? null,
       activeMs: detail.timingStats.activeMs,
       streamingTotalMs: detail.timingStats.streamingTotalMs,
       ttftTotalMs: detail.timingStats.ttftTotalMs,
@@ -2792,6 +2900,9 @@ async function buildHudSnapshot(params = {}, context = {}) {
     ctxWindow = {
       model: detail.contextStats.currentModel,
       modelColor: detail.contextStats.modelColor,
+      routingKind: detail.contextStats.routingKind || 'unknown',
+      routingBadge: detail.contextStats.routingBadge || '',
+      variantSwitched: Boolean(detail.contextStats.variantSwitched),
       usedTokens: detail.currentWindow.totalTokens,
       maxTokens: detail.currentWindow.maxContextTokens,
       pressurePct: detail.currentWindow.pressurePct,

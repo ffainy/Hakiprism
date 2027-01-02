@@ -5,8 +5,9 @@
  * cache-write rates, prompt-length step-up tiers, and local rate overrides.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomicSync } from './atomic-fs.mjs';
 import { resolvePluginDataDir } from './paths.mjs';
 
 export const PROMPT_BAND_THRESHOLDS = [100_000, 200_000, 272_000];
@@ -490,18 +491,7 @@ export function savePricingOverrides(dataDir, overrides) {
     err.status = 400;
     throw err;
   }
-  const tmpFile = `${file}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpFile, payload, 'utf8');
-  try {
-    renameSync(tmpFile, file);
-  } catch (err) {
-    try {
-      unlinkSync(tmpFile);
-    } catch {
-      // ignore cleanup errors
-    }
-    throw err;
-  }
+  writeFileAtomicSync(file, payload, { encoding: 'utf8' });
   return { overrides: clean, updatedAt, path: file };
 }
 

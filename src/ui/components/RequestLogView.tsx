@@ -14,7 +14,7 @@ import {
   IconZap,
 } from './Icons';
 
-type RangeKey = 'today' | '7d' | '30d' | 'all';
+type RangeKey = 'today' | '7d' | '30d' | 'weeklyQuota' | 'all';
 type CacheFilterKey = 'all' | 'hot' | 'warm' | 'miss';
 type SourceFilterKey = 'all' | 'desktop' | 'cli';
 type RoutingFilterKey = 'all' | 'non_matched';
@@ -131,6 +131,7 @@ export function RequestLogView({
                 ['today', t('range.today')],
                 ['7d', t('range.7d')],
                 ['30d', t('range.30d')],
+                ['weeklyQuota', t('range.weeklyQuota')],
                 ['all', t('range.all')],
               ] as Array<[RangeKey, string]>
             ).map(([key, label]) => (
@@ -221,6 +222,15 @@ export function RequestLogView({
               <span>{loading ? t('overview.syncing') : t('overview.refresh')}</span>
             </button>
           </div>
+          {range === 'weeklyQuota' && !fromDate && !toDate && data?.weeklyWindow && (
+            <span class="hp-sync-meta" style={{ fontSize: '12px' }}>
+              {t('range.weeklyWindowNote', {
+                start: new Date(data.weeklyWindow.startAt).toLocaleDateString(locale, { month: '2-digit', day: '2-digit' }),
+                end: new Date(data.weeklyWindow.endAt).toLocaleDateString(locale, { month: '2-digit', day: '2-digit' }),
+                source: data.weeklyWindow.source,
+              })}
+            </span>
+          )}
         </div>
       )}
 

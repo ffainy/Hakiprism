@@ -526,8 +526,16 @@ export interface OverviewSessionCard {
   activeMs: number;
 }
 
+export interface WeeklyQuotaWindowMeta {
+  startAt: number;
+  endAt: number;
+  resetAt: string;
+  source: 'live' | 'recorded' | 'estimated';
+}
+
 export interface OverviewData {
-  range: 'today' | '7d' | '30d' | 'all';
+  range: 'today' | '7d' | '30d' | 'weeklyQuota' | 'all';
+  weeklyWindow?: WeeklyQuotaWindowMeta | null;
   filters: {
     date: string | null;
     tool: string | null;
@@ -787,6 +795,7 @@ export interface RequestLogResponse {
   pageSize: number;
   summary: RequestLogSummary;
   availableModels: Array<{ model: string; displayName: string }>;
+  weeklyWindow?: WeeklyQuotaWindowMeta | null;
 }
 
 export interface PricingRates {

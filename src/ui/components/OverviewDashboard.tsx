@@ -32,7 +32,7 @@ interface OverviewDashboardProps {
   onSelectSession: (conversationId: string, stepIndex?: number) => void;
 }
 
-type RangeKey = 'today' | '7d' | '30d' | 'all';
+type RangeKey = 'today' | '7d' | '30d' | 'weeklyQuota' | 'all';
 type SortKey = 'recent' | 'tokens' | 'peak';
 type SourceKey = 'all' | 'desktop' | 'cli';
 type DailyChartMode = 'stacked' | 'iceberg';
@@ -314,6 +314,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                 ['today', t('range.today')],
                 ['7d', t('range.7d')],
                 ['30d', t('range.30d')],
+                ['weeklyQuota', t('range.weeklyQuota')],
                 ['all', t('range.all')],
               ] as Array<[RangeKey, string]>
             ).map(([key, label]) => (
@@ -359,6 +360,15 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </div>
 
         <div class="hp-toolbar-inline">
+          {range === 'weeklyQuota' && data?.weeklyWindow && (
+            <span class="hp-sync-meta" style={{ fontSize: '12px' }}>
+              {t('range.weeklyWindowNote', {
+                start: new Date(data.weeklyWindow.startAt).toLocaleDateString(locale, { month: '2-digit', day: '2-digit' }),
+                end: new Date(data.weeklyWindow.endAt).toLocaleDateString(locale, { month: '2-digit', day: '2-digit' }),
+                source: data.weeklyWindow.source,
+              })}
+            </span>
+          )}
           {data?.syncStats && (
             <span class="hp-sync-meta">
               {t('overview.syncStats', {

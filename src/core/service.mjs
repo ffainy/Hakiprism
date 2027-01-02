@@ -210,9 +210,46 @@ function getDateCutoff(range) {
   return { minDateKey: null, minMs: 0 };
 }
 
+function resolveWeeklyQuotaWindow(store, { nowMs = Date.now(), liveResetAt = null } = {}) {
+  let historyResetAts = [];
+  try {
+    const db = store?.getDatabase?.();
+    if (db) {
+      historyResetAts = db
+        .prepare("SELECT reset_at_ms FROM quota_reset_history WHERE window_kind = 'weekly' ORDER BY reset_at_ms ASC")
+        .all()
+        .map((r) => Number(r.reset_at_ms))
+        .filter((n) => Number.isFinite(n) && n > 0);
+    }
+  } catch {
+    historyResetAts = [];
+  }
+  const win = computeCycleWindow({
+    windowKind: 'weekly',
+    offset: 0,
+    nowMs,
+    liveResetAt,
+    historyResetAts,
+  });
+  return {
+    startAt: win.startAt,
+    endAt: win.endAt,
+    resetAt: win.resetAt,
+    source: win.source,
+  };
+}
+
 async function buildOverview(params = {}, store = sharedIndexStore, context = {}) {
   const pricingOverrides = context.pricingOverrides ?? loadPricingOverrides();
-  const range = ['today', '7d', '30d', 'all'].includes(params.range) ? params.range : '30d';
+  const range = ['today', '7d', '30d', 'weeklyQuota', 'all'].includes(params.range) ? params.range : '30d';
+  const nowMs = typeof context.nowMs === 'number' ? context.nowMs : Date.now();
+  const weeklyWindow =
+    range === 'weeklyQuota'
+      ? resolveWeeklyQuotaWindow(store, {
+          nowMs,
+          liveResetAt: context.weeklyResetAt ?? null,
+        })
+      : null;
   const filterDate = typeof params.date === 'string' && params.date.trim() ? params.date.trim() : null;
   const filterTool = typeof params.tool === 'string' && params.tool.trim() ? params.tool.trim() : null;
   const filterSkill = typeof params.skill === 'string' && params.skill.trim() ? params.skill.trim() : null;
@@ -270,7 +307,14 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
 
   const summaries = listConversationSummaries();
   const ftsMatches = query ? searchConversationsFts(query) : null;
-  const { minDateKey } = getDateCutoff(range);
+  const dateCutoff = weeklyWindow
+    ? {
+        minDateKey: localDateKey(weeklyWindow.startAt),
+        maxDateKey: localDateKey(Math.min(nowMs, weeklyWindow.endAt)),
+        minMs: weeklyWindow.startAt,
+      }
+    : { ...getDateCutoff(range), maxDateKey: null };
+  const { minDateKey, maxDateKey } = dateCutoff;
 
   // Snapshot live desktop metadata onto session_index while conversations still exist in host DB.
   const pendingMetaSnapshots = [];
@@ -381,8 +425,9 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
     for (const [day, b] of Object.entries(rollup.dailyBuckets || {})) {
       if (filterDate) {
         if (day !== filterDate) continue;
-      } else if (minDateKey && day < minDateKey) {
-        continue;
+      } else {
+        if (minDateKey && day < minDateKey) continue;
+        if (maxDateKey && day > maxDateKey) continue;
       }
       matchedDate = true;
       rangeInput += b.inputTokens || 0;
@@ -706,6 +751,7 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
 
   return {
     range,
+    weeklyWindow,
     filters: {
       date: filterDate,
       tool: filterTool,
@@ -1816,13 +1862,16 @@ function parseLocalDateStartMs(raw) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function getRequestLogBounds(params, nowMs = Date.now()) {
+function getRequestLogBounds(params, nowMs = Date.now(), weeklyWindow = null) {
   const hasFrom = typeof params.from === 'string' && parseLocalDateStartMs(params.from) !== null;
   const hasTo = typeof params.to === 'string' && parseLocalDateStartMs(params.to) !== null;
   if (hasFrom || hasTo) {
     const minMs = hasFrom ? parseLocalDateStartMs(params.from) : 0;
     const toStart = hasTo ? parseLocalDateStartMs(params.to) : null;
     return { minMs, maxMs: toStart !== null ? toStart + 86_400_000 : Infinity };
+  }
+  if (params.range === 'weeklyQuota' && weeklyWindow) {
+    return { minMs: weeklyWindow.startAt, maxMs: weeklyWindow.endAt };
   }
   const range = ['today', '7d', '30d', 'all'].includes(params.range) ? params.range : 'all';
   const now = new Date(nowMs);
@@ -1851,8 +1900,15 @@ async function queryRequestLog(params = {}, context = {}) {
   const modelFilter = typeof params.model === 'string' && params.model.trim() ? params.model.trim() : null;
   const page = Math.max(1, Math.floor(Number(params.page || 1)) || 1);
   const pageSize = Math.min(100, Math.max(1, Math.floor(Number(params.pageSize || 25)) || 25));
-  const nowMs = Date.now();
-  const { minMs, maxMs } = getRequestLogBounds(params, nowMs);
+  const nowMs = typeof context.nowMs === 'number' ? context.nowMs : Date.now();
+  const weeklyWindow =
+    params.range === 'weeklyQuota'
+      ? resolveWeeklyQuotaWindow(store, {
+          nowMs,
+          liveResetAt: context.weeklyResetAt ?? null,
+        })
+      : null;
+  const { minMs, maxMs } = getRequestLogBounds(params, nowMs, weeklyWindow);
 
   const rawConvId =
     params.conversationId !== undefined && params.conversationId !== null && params.conversationId !== ''
@@ -1924,6 +1980,7 @@ async function queryRequestLog(params = {}, context = {}) {
       pageSize,
       summary: computeRequestSummary(filtered),
       availableModels,
+      weeklyWindow,
     };
   }
 
@@ -2060,6 +2117,7 @@ async function queryRequestLog(params = {}, context = {}) {
     pageSize,
     summary,
     availableModels,
+    weeklyWindow,
   };
 }
 

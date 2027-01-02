@@ -19,7 +19,48 @@ const SHIFT_LOW = 0.68;
 const RESET_SHIFT_MS = 2 * 60_000;
 const MID_CYCLE_BOUNCE_DELTA = 0.03;
 const MID_CYCLE_REVERT_TOLERANCE = 0.01;
+const PARTIAL_RESTORE_JUMP = 0.08;
+const PARTIAL_RESTORE_REVERT_TOL = 0.015;
+const BAD_SPIKE_MAX_TOKEN_RATIO = 0.25;
 const SAMPLE_MIN_STEP = 0.005;
+
+/**
+ * Discriminates between a transient bad-reading spike and a genuine mid-cycle
+ * partial quota restore by cross-checking local token consumption during the bounce.
+ */
+export function classifyQuotaRestore({
+  prevUsed,
+  nextUsed,
+  revertUsed = null,
+  tokensDelta = 0,
+  estimatedFullTokens = null,
+} = {}) {
+  const drop = (Number(prevUsed) || 0) - (Number(nextUsed) || 0);
+  const deltaTok = Math.max(0, Number(tokensDelta) || 0);
+  const hasRevert = typeof revertUsed === 'number' && Number.isFinite(revertUsed);
+
+  if (drop >= PARTIAL_RESTORE_JUMP) {
+    if (hasRevert && revertUsed >= prevUsed - PARTIAL_RESTORE_REVERT_TOL) {
+      const span = Math.max(0, revertUsed - nextUsed);
+      const hasEst =
+        typeof estimatedFullTokens === 'number' &&
+        Number.isFinite(estimatedFullTokens) &&
+        estimatedFullTokens > 0;
+      const isBadSpike = hasEst
+        ? deltaTok < BAD_SPIKE_MAX_TOKEN_RATIO * span * estimatedFullTokens
+        : deltaTok <= 0;
+      if (isBadSpike) {
+        return { kind: 'bad_spike', ignore: true };
+      }
+    }
+    return { kind: 'partial_restore', ignore: false };
+  }
+
+  if (hasRevert && revertUsed >= prevUsed - MID_CYCLE_REVERT_TOLERANCE) {
+    return { kind: 'reverted', ignore: true };
+  }
+  return { kind: 'mid_cycle_reset', ignore: false };
+}
 const COST_MIN_PRICED_COVERAGE = 0.95;
 const RESET_HISTORY_KEEP = 90;
 
@@ -349,6 +390,9 @@ function createEmptyEntry(resetAt = null) {
     anchorReqs: 0,
     midCycleReset: false,
     pendingBounce: null,
+    ignoredSpikes: 0,
+    partialRestoreCount: 0,
+    lastRestoreAt: null,
     priorBaseFullUsd: null,
     priorBaseFullTokens: null,
     shiftConfirmUsd: null,
@@ -638,16 +682,27 @@ export class QuotaCalibrationEngine {
       entry.resetAt = resetAt;
     }
 
-    // Two-step mid-cycle bounce debounce (3% drop threshold)
+    // Two-step mid-cycle bounce debounce (3% drop threshold) with token-verified restore vs bad-spike check
     const lastSample = entry.samples[entry.samples.length - 1] || null;
     const prevRawUsed = lastSample ? entry.anchorUsed + lastSample.u : entry.anchorUsed;
+    let didPartialRestore = false;
 
     if (entry.pendingBounce) {
-      if (usedFraction >= entry.pendingBounce.prevUsed - MID_CYCLE_REVERT_TOLERANCE) {
-        // Transient API glitch reverted -> cancel bounce
+      const tokensDelta = Math.max(0, observedTokens - (entry.pendingBounce.tokensAtBounce || 0));
+      const cls = classifyQuotaRestore({
+        prevUsed: entry.pendingBounce.prevUsed,
+        nextUsed: entry.pendingBounce.droppedTo,
+        revertUsed: usedFraction,
+        tokensDelta,
+        estimatedFullTokens: entry.pendingBounce.estFullAtBounce ?? entry.priorBaseFullTokens ?? null,
+      });
+      if (cls.ignore) {
+        if (cls.kind === 'bad_spike') {
+          entry.ignoredSpikes = (entry.ignoredSpikes || 0) + 1;
+        }
         entry.pendingBounce = null;
       } else {
-        // Confirmed mid-cycle reset -> commit new anchor at bounce trough
+        // Confirmed mid-cycle reset or partial restore -> commit new anchor
         entry.anchorTokens = observedTokens;
         entry.anchorCostUsd = observedCostUsd;
         entry.anchorUsed = usedFraction;
@@ -655,13 +710,27 @@ export class QuotaCalibrationEngine {
         entry.samples = [];
         entry.midCycleReset = true;
         entry.pendingBounce = null;
+        if (cls.kind === 'partial_restore') {
+          entry.partialRestoreCount = (entry.partialRestoreCount || 0) + 1;
+          entry.lastRestoreAt = nowMs;
+          didPartialRestore = true;
+        }
       }
     } else if (lastSample && prevRawUsed - usedFraction > MID_CYCLE_BOUNCE_DELTA) {
-      entry.pendingBounce = { prevUsed: prevRawUsed, droppedTo: usedFraction, at: nowMs };
+      entry.pendingBounce = {
+        prevUsed: prevRawUsed,
+        droppedTo: usedFraction,
+        tokensAtBounce: observedTokens,
+        estFullAtBounce: entry.priorBaseFullTokens || null,
+        at: nowMs,
+      };
       this.#saveEntry(scopeKey, entry, nowMs);
       return {
         calibrated: false,
         bouncePending: true,
+        partialRestore: false,
+        partialRestoreCount: entry.partialRestoreCount || 0,
+        ignoredSpikes: entry.ignoredSpikes || 0,
         estimatedFullUsd: null,
         estimatedFullTokens: null,
         remainingUsd: null,
@@ -766,6 +835,9 @@ export class QuotaCalibrationEngine {
       remainingUsd: finitePos(estFullUsd) ? roundUsd(estFullUsd * remainingFraction) : null,
       remainingTokens: finitePos(estFullTokens) ? Math.round(estFullTokens * remainingFraction) : null,
       space,
+      partialRestore: didPartialRestore,
+      partialRestoreCount: entry.partialRestoreCount || 0,
+      ignoredSpikes: entry.ignoredSpikes || 0,
       ...burn,
     };
   }

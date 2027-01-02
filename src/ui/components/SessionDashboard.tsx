@@ -1,4 +1,4 @@
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { fmtRelativeTime } from '../format';
 import { useI18n, type TranslationKey } from '../i18n';
@@ -9,6 +9,18 @@ import { CommandExecutions } from './CommandExecutions';
 import { ContextBrowser } from './ContextBrowser';
 import { FileActivity } from './FileActivity';
 import { FleetView } from './FleetView';
+import {
+  IconActivity,
+  IconAlert,
+  IconArrowLeft,
+  IconFile,
+  IconLayers,
+  IconList,
+  IconRefresh,
+  IconShield,
+  IconTerminal,
+  IconUsers,
+} from './Icons';
 import { PromptAudit } from './PromptAudit';
 import { RequestLogView } from './RequestLogView';
 import { SessionStats } from './SessionStats';
@@ -113,7 +125,6 @@ export function SessionDashboard({
     }
   }, [initialTabRequest, initialStepIndex]);
 
-  // Visibility-aware lightweight ETag polling: ONLY active when panel is visible & session is running
   useEffect(() => {
     if (!liveSync || detail?.status !== 'running') return;
 
@@ -155,22 +166,28 @@ export function SessionDashboard({
     setTab('browser');
   };
 
-  const tabs: Array<{ id: SessionTab; label: string }> = [
-    { id: 'timeline', label: t('tabs.timeline') },
-    { id: 'requests', label: t('tabs.requests') },
-    { id: 'browser', label: t('tabs.browser') },
-    { id: 'audit', label: t('tabs.audit') },
+  const tabs: Array<{ id: SessionTab; label: string; icon: JSX.Element; count?: number }> = [
+    { id: 'timeline', label: t('tabs.timeline'), icon: <IconActivity size={15} /> },
+    { id: 'requests', label: t('tabs.requests'), icon: <IconList size={15} /> },
+    { id: 'browser', label: t('tabs.browser'), icon: <IconLayers size={15} /> },
+    { id: 'audit', label: t('tabs.audit'), icon: <IconShield size={15} /> },
     {
       id: 'files',
-      label: `${t('tabs.files')}${detail?.contextStats ? ` (${detail.contextStats.fileReads + detail.contextStats.fileWrites})` : ''}`,
+      label: t('tabs.files'),
+      icon: <IconFile size={15} />,
+      count: detail?.contextStats ? detail.contextStats.fileReads + detail.contextStats.fileWrites : undefined,
     },
     {
       id: 'commands',
-      label: `${t('tabs.commands')}${detail?.contextStats ? ` (${detail.contextStats.commandCount})` : ''}`,
+      label: t('tabs.commands'),
+      icon: <IconTerminal size={15} />,
+      count: detail?.contextStats ? detail.contextStats.commandCount : undefined,
     },
     {
       id: 'fleet',
-      label: `${t('tabs.fleet')}${detail?.contextStats?.hasFamily ? ` (${detail.contextStats.subagentCount + 1})` : ''}`,
+      label: t('tabs.fleet'),
+      icon: <IconUsers size={15} />,
+      count: detail?.contextStats?.hasFamily ? detail.contextStats.subagentCount + 1 : undefined,
     },
   ];
 
@@ -180,7 +197,8 @@ export function SessionDashboard({
         <div class="hp-session-title-group">
           {onBackToOverview && (
             <button type="button" class="hp-btn" onClick={onBackToOverview}>
-              {t('session.backOverview')}
+              <IconArrowLeft size={14} />
+              <span>{t('session.backOverview')}</span>
             </button>
           )}
           <div class="hp-session-meta">
@@ -208,49 +226,61 @@ export function SessionDashboard({
           {detail?.status === 'running' && (
             <button
               type="button"
-              class={`hp-mini-pill ${liveSync ? 'accent' : ''}`}
+              class={`hp-pill hp-pill-btn ${liveSync ? 'tone-ok' : ''}`}
               onClick={() => setLiveSync((v) => !v)}
               title={t('session.liveTooltip')}
             >
-              {liveSync ? t('session.live') : t('session.paused')}
+              <span class={`hp-dot ${liveSync ? 'ok' : ''}`} />
+              <span>{liveSync ? t('session.live') : t('session.paused')}</span>
             </button>
           )}
-          <button type="button" class="hp-btn" onClick={() => void loadDetail({ silent: false })} disabled={loading}>
-            {loading ? t('session.loading') : t('overview.refresh')}
+          <button type="button" class="hp-btn-primary" onClick={() => void loadDetail({ silent: false })} disabled={loading}>
+            <IconRefresh size={14} class={loading ? 'hp-spin' : ''} />
+            <span>{loading ? t('session.loading') : t('overview.refresh')}</span>
           </button>
         </div>
       </div>
 
       <nav class="hp-tabs" role="tablist">
-        {tabs.map((t) => (
+        {tabs.map((item) => (
           <button
-            key={t.id}
+            key={item.id}
             role="tab"
             type="button"
-            aria-selected={tab === t.id}
-            class={`hp-tab ${tab === t.id ? 'active' : ''}`}
-            onClick={() => setTab(t.id)}
+            aria-selected={tab === item.id}
+            class={`hp-tab ${tab === item.id ? 'active' : ''}`}
+            onClick={() => setTab(item.id)}
           >
-            {t.label}
+            {item.icon}
+            <span>{item.label}</span>
+            {typeof item.count === 'number' && <span class="hp-count-chip">{item.count}</span>}
           </button>
         ))}
       </nav>
 
-      {error && <div class="hp-alert">{t('session.loadError', { error })}</div>}
+      {error && (
+        <div class="hp-alert">
+          <IconAlert size={15} />
+          <span>{t('session.loadError', { error })}</span>
+        </div>
+      )}
 
       {detail?.found && detail.alerts?.hasAlert && (
         <div class="hp-alert-banner" role="alert">
           {detail.alerts.wait?.active && (
             <span class="hp-alert-banner-msg tone-warn">
-              {detail.alerts.wait.kind === 'tool'
-                ? t('alerts.waitTool', {
-                    sec: detail.alerts.wait.elapsedSec,
-                    threshold: detail.alerts.wait.thresholdSec,
-                  })
-                : t('alerts.waitFirstToken', {
-                    sec: detail.alerts.wait.elapsedSec,
-                    threshold: detail.alerts.wait.thresholdSec,
-                  })}
+              <IconAlert size={15} />
+              <span>
+                {detail.alerts.wait.kind === 'tool'
+                  ? t('alerts.waitTool', {
+                      sec: detail.alerts.wait.elapsedSec,
+                      threshold: detail.alerts.wait.thresholdSec,
+                    })
+                  : t('alerts.waitFirstToken', {
+                      sec: detail.alerts.wait.elapsedSec,
+                      threshold: detail.alerts.wait.thresholdSec,
+                    })}
+              </span>
             </span>
           )}
           {(detail.alerts.errors || []).slice(0, 2).map((err) => {
@@ -274,10 +304,9 @@ export function SessionDashboard({
                 onClick={() => handleInspectStep(err.stepIndex)}
                 title={err.snippet || msg}
               >
+                <IconAlert size={14} />
                 <span>{msg}</span>
-                <span class="hp-alert-banner-jump">
-                  {t('alerts.jumpStep', { step: err.stepIndex })}
-                </span>
+                <span class="hp-alert-banner-jump">{t('alerts.jumpStep', { step: err.stepIndex })}</span>
               </button>
             );
           })}
@@ -348,7 +377,8 @@ export function SessionDashboard({
         />
       )}
 
-      {detail?.found && renderTabContent &&
+      {detail?.found &&
+        renderTabContent &&
         renderTabContent({
           tab,
           conversationId,

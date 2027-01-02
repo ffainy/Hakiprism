@@ -3,6 +3,7 @@ import { fmtMs } from '../format';
 import { useI18n, type TranslationKey } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { SessionActivityData } from '../types';
+import { IconAlert, IconChevronDown, IconChevronRight, IconExternal, IconTerminal } from './Icons';
 
 const COMMAND_STATUS_KEY = {
   all: 'commands.status.all',
@@ -40,13 +41,23 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
   if (loading) {
     return (
       <section class="hp-card">
-        <h2>{t('commands.title')}</h2>
+        <div class="hp-card-title-group">
+          <IconTerminal size={16} />
+          <h2>{t('commands.title')}</h2>
+        </div>
         <p class="hp-empty">{t('commands.scanning')}</p>
       </section>
     );
   }
 
-  if (error) return <div class="hp-alert">{t('commands.error', { error })}</div>;
+  if (error) {
+    return (
+      <div class="hp-alert">
+        <IconAlert size={15} />
+        <span>{t('commands.error', { error })}</span>
+      </div>
+    );
+  }
 
   const totals = data?.commandTotals;
   const programs = data?.commandPrograms || [];
@@ -65,12 +76,15 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
       {programs.length > 0 && (
         <section class="hp-card">
           <div class="hp-card-head hp-wrap">
-            <h2>
-              {t('commands.programs', {
-                runs: totals?.total ?? 0,
-                duration: fmtMs(totals?.totalDurationMs),
-              })}
-            </h2>
+            <div class="hp-card-title-group">
+              <IconTerminal size={16} />
+              <h2>
+                {t('commands.programs', {
+                  runs: totals?.total ?? 0,
+                  duration: fmtMs(totals?.totalDurationMs),
+                })}
+              </h2>
+            </div>
             <div class="hp-toolbar-inline">
               <span class="hp-pill tone-ok">{t('commands.ok', { count: totals?.succeeded ?? 0 })}</span>
               <span class="hp-pill tone-err">{t('commands.fail', { count: totals?.failed ?? 0 })}</span>
@@ -108,7 +122,10 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
       {/* Command Log */}
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>{t('commands.log', { count: visibleCmds.length })}</h2>
+          <div class="hp-card-title-group">
+            <IconTerminal size={16} />
+            <h2>{t('commands.log', { count: visibleCmds.length })}</h2>
+          </div>
           <div class="hp-seg-group">
             {(['all', 'success', 'failed'] as const).map((st) => (
               <button
@@ -138,6 +155,9 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
                     class="hp-browser-head"
                     onClick={() => setExpandedIdx(isOpen ? null : idx)}
                   >
+                    <span class="hp-dim">
+                      {isOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+                    </span>
                     <span class={`hp-pill ${tone}`}>
                       {cmd.exitCode !== null
                         ? t('commands.exit', { code: cmd.exitCode })
@@ -157,8 +177,9 @@ export function CommandExecutions({ transport, conversationId, onJumpStep }: Com
                     <div class="hp-browser-body">
                       <div class="hp-card-head">
                         <span class="hp-subblock-label">{t('commands.commandLine')}</span>
-                        <button type="button" class="hp-mini-pill" onClick={() => onJumpStep(cmd.stepIndex)}>
-                          {t('commands.inspect', { step: cmd.stepIndex })}
+                        <button type="button" class="hp-mini-pill accent" onClick={() => onJumpStep(cmd.stepIndex)}>
+                          <IconExternal size={13} />
+                          <span>{t('commands.inspect', { step: cmd.stepIndex })}</span>
                         </button>
                       </div>
                       <pre class="hp-code wrap">{cmd.commandLine}</pre>

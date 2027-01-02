@@ -174,7 +174,7 @@ export const en = {
   'tabs.files': 'Files',
   'tabs.commands': 'Commands',
   'tabs.fleet': 'Fleet',
-  'session.backOverview': '← Overview',
+  'session.backOverview': 'Overview',
   'session.workspace': 'Workspace',
   'session.liveTooltip': 'Toggle 2.5s visibility-aware live refresh while running',
   'session.live': '● Live',

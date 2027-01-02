@@ -4,6 +4,7 @@ import { useI18n, type TranslationKey } from '../i18n';
 import { localizeCoreText } from '../i18n/core-text';
 import type { PrismTransport } from '../transport-types';
 import type { BrowserItem, SessionStepsData, StepFullData } from '../types';
+import { IconAlert, IconChevronDown, IconChevronRight, IconLayers, IconSearch } from './Icons';
 
 interface ContextBrowserProps {
   transport: PrismTransport;
@@ -122,17 +123,20 @@ export function ContextBrowser({
       {/* DNA Context Strip */}
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>
-            {t('browser.dnaTitle')}
-            {data && (
-              <span class="hp-approx-tag">
-                {t('browser.turnDelta', {
-                  turn: data.maxTurn,
-                  tokens: fmtTokens(data.currentTurnDeltaTokens),
-                })}
-              </span>
-            )}
-          </h2>
+          <div class="hp-card-title-group">
+            <IconLayers size={16} />
+            <h2>
+              <span>{t('browser.dnaTitle')}</span>
+              {data && (
+                <span class="hp-approx-tag">
+                  {t('browser.turnDelta', {
+                    turn: data.maxTurn,
+                    tokens: fmtTokens(data.currentTurnDeltaTokens),
+                  })}
+                </span>
+              )}
+            </h2>
+          </div>
           <div class="hp-toolbar-inline">
             {upToStep !== null && (
               <button type="button" class="hp-mini-pill accent" onClick={onClearUpToStep}>
@@ -152,7 +156,7 @@ export function ContextBrowser({
             </div>
             <button
               type="button"
-              class={`hp-mini-pill ${rawMode ? 'accent' : ''}`}
+              class={`hp-btn-ghost ${rawMode ? 'active' : ''}`}
               onClick={() => setRawMode((v) => !v)}
             >
               {rawMode ? t('browser.raw') : t('browser.formatted')}
@@ -204,28 +208,32 @@ export function ContextBrowser({
                   class={`hp-mini-pill ${category === cat.id ? 'accent' : ''}`}
                   onClick={() => setCategory(cat.id)}
                 >
-                  <span class="hp-swatch-dot" style={{ background: cat.color, display: 'inline-block', marginRight: '5px' }} />
-                  {t(cat.labelKey)} ({count})
-                  {info && info.tokens > 0 ? ` · ${fmtTokens(info.tokens)}` : ''}
+                  <span class="hp-swatch-dot" style={{ background: cat.color }} />
+                  <span>{t(cat.labelKey)}</span>
+                  <span class="hp-dim">{count}</span>
+                  {info && info.tokens > 0 ? <span class="hp-dim">· {fmtTokens(info.tokens)}</span> : null}
                 </button>
               );
             })}
           </div>
-          <input
-            type="search"
-            class="hp-input"
-            placeholder={t('browser.searchPlaceholder')}
-            value={search}
-            onInput={(e) => {
-              setSearch((e.target as HTMLInputElement).value);
-              setPage(1);
-            }}
-          />
+          <div class="hp-search-wrap">
+            <IconSearch size={14} />
+            <input
+              type="search"
+              class="hp-input"
+              placeholder={t('browser.searchPlaceholder')}
+              value={search}
+              onInput={(e) => {
+                setSearch((e.target as HTMLInputElement).value);
+                setPage(1);
+              }}
+            />
+          </div>
         </div>
 
         {category === 'assistant' && (
           <div class="hp-toolbar-inline">
-            <span class="hp-dim" style={{ fontSize: '11.5px' }}>{t('browser.assistantParts')}</span>
+            <span class="hp-dim" style={{ fontSize: '12px' }}>{t('browser.assistantParts')}</span>
             {(['all', 'thinking', 'tools', 'answer'] as const).map((f) => (
               <button
                 key={f}
@@ -240,20 +248,28 @@ export function ContextBrowser({
         )}
       </section>
 
-      {error && <div class="hp-alert">{error}</div>}
+      {error && (
+        <div class="hp-alert">
+          <IconAlert size={15} />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* Paginated Steps Tree / List */}
       <section class="hp-card">
         <div class="hp-card-head">
-          <h2>
-            {t('browser.entries', { shown: visibleItems.length, total: data?.totalItems ?? 0 })}
-          </h2>
+          <h2>{t('browser.entries', { shown: visibleItems.length, total: data?.totalItems ?? 0 })}</h2>
           {data && data.totalPages > 1 && (
             <div class="hp-toolbar-inline">
-              <button type="button" class="hp-mini-pill" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+              <button
+                type="button"
+                class="hp-mini-pill"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
                 {t('browser.prev')}
               </button>
-              <span class="hp-mono" style={{ fontSize: '11px' }}>
+              <span class="hp-mono hp-dim" style={{ fontSize: '12px' }}>
                 {page} / {data.totalPages}
               </span>
               <button
@@ -281,6 +297,9 @@ export function ContextBrowser({
               <div key={item.id} class={`hp-browser-item ${isOpen ? 'open' : ''}`}>
                 <button type="button" class="hp-browser-head" onClick={() => void toggleExpand(item)}>
                   <span class="hp-swatch-bar" style={{ background: categoryColor(item.category) }} />
+                  <span class="hp-dim">
+                    {isOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+                  </span>
                   <span class="hp-mono hp-step-num">#{item.stepIndex}</span>
                   <span class="hp-pill">{localizeCoreText(item.badge, t)}</span>
                   <span class="hp-browser-title">

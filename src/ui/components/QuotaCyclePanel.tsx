@@ -3,6 +3,7 @@ import { fmtTokens, fmtUsd } from '../format';
 import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { QuotaCycleData, QuotaSummaryData } from '../types';
+import { IconAlert, IconCalendar } from './Icons';
 
 interface QuotaCyclePanelProps {
   transport: PrismTransport;
@@ -19,24 +20,14 @@ function fmtAxisTime(ms: number, windowKind: CycleWindowKind, locale: string): s
   return d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 }
 
-function fmtCycleRange(startMs: number, endMs: number, windowKind: CycleWindowKind, locale: string): string {
-  const fmtOne = (ms: number) => {
-    const d = new Date(ms);
-    if (windowKind === 'weekly') {
-      return d.toLocaleString(locale, {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    }
-    return d.toLocaleString(locale, {
+function fmtCycleRange(startMs: number, endMs: number, _windowKind: CycleWindowKind, locale: string): string {
+  const fmtOne = (ms: number) =>
+    new Date(ms).toLocaleString(locale, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
     });
-  };
   return `${fmtOne(startMs)} – ${fmtOne(endMs)}`;
 }
 
@@ -131,7 +122,10 @@ export function QuotaCyclePanel({ transport, quota }: QuotaCyclePanelProps) {
   return (
     <div class="hp-quota-cycle">
       <div class="hp-card-head hp-wrap">
-        <h2>{t('quota.cycle.title')}</h2>
+        <div class="hp-card-title-group">
+          <IconCalendar size={15} />
+          <h2>{t('quota.cycle.title')}</h2>
+        </div>
         <div class="hp-toolbar-inline">
           {groups.length > 1 && (
             <div class="hp-seg-group">
@@ -175,7 +169,7 @@ export function QuotaCyclePanel({ transport, quota }: QuotaCyclePanelProps) {
         </div>
       </div>
 
-      <div class="hp-req-toolbar" style={{ marginBottom: '8px' }}>
+      <div class="hp-req-toolbar">
         <div class="hp-toolbar-inline">
           <button
             type="button"
@@ -201,20 +195,27 @@ export function QuotaCyclePanel({ transport, quota }: QuotaCyclePanelProps) {
         </div>
         {data?.cycle && (
           <div class="hp-toolbar-inline">
-            <span class="hp-mono">{fmtCycleRange(data.cycle.startAt, data.cycle.endAt, windowKind, locale)}</span>
+            <span class="hp-mono" style={{ fontSize: '12.5px' }}>
+              {fmtCycleRange(data.cycle.startAt, data.cycle.endAt, windowKind, locale)}
+            </span>
             <span class="hp-pill">{sourceLabel}</span>
             {typeof data.cycle.remainingFraction === 'number' && (
-              <span class="hp-mono hp-dim">
+              <span class="hp-mono hp-dim" style={{ fontSize: '12px' }}>
                 {t('quota.percentLeft', { pct: Math.round(data.cycle.remainingFraction * 1000) / 10 })}
               </span>
             )}
-            {paceLabel && <span class={`hp-pill hp-pace-pill ${paceToneClass}`}>{paceLabel}</span>}
+            {paceLabel && <span class={`hp-pill ${paceToneClass}`}>{paceLabel}</span>}
             {data.cycle.idle && <span class="hp-pill">{t('quota.cycle.idle')}</span>}
           </div>
         )}
       </div>
 
-      {error && <div class="hp-alert">{t('reqLog.error', { error })}</div>}
+      {error && (
+        <div class="hp-alert">
+          <IconAlert size={15} />
+          <span>{t('reqLog.error', { error })}</span>
+        </div>
+      )}
 
       {data && !data.available && (
         <p class="hp-empty">{t('quota.cycle.unavailable', { reason: reasonLabel(data.reason) })}</p>
@@ -249,23 +250,23 @@ export function QuotaCyclePanel({ transport, quota }: QuotaCyclePanelProps) {
             <p class="hp-empty">{t('quota.cycle.empty')}</p>
           ) : (
             <div class="hp-chart-wrap">
-              <svg viewBox="0 0 520 152" class="hp-svg-chart" role="img" aria-label={t('quota.cycle.aria')}>
+              <svg viewBox="0 0 520 156" class="hp-svg-chart" role="img" aria-label={t('quota.cycle.aria')}>
                 {[0, 0.5, 1].map((f) => {
-                  const y = 126 - f * 112;
+                  const y = 128 - f * 112;
                   return (
                     <g key={f}>
-                      <line x1="40" y1={y} x2="510" y2={y} stroke="var(--hp-border)" stroke-dasharray="2 3" />
-                      <text x="35" y={y + 3.5} text-anchor="end" class="hp-axis-text">
+                      <line x1="44" y1={y} x2="512" y2={y} stroke="var(--hp-chart-grid)" stroke-dasharray="2 3" />
+                      <text x="38" y={y + 4} text-anchor="end" class="hp-axis-text">
                         {fmtTokens(maxSliceTok * f)}
                       </text>
                     </g>
                   );
                 })}
                 {slices.map((sl, idx) => {
-                  const step = 468 / Math.max(1, slices.length);
-                  const bw = Math.max(8, Math.min(44, step * 0.62));
-                  const x = 42 + idx * step + (step - bw) / 2;
-                  let cursorY = 126;
+                  const step = 464 / Math.max(1, slices.length);
+                  const bw = Math.max(8, Math.min(42, step * 0.6));
+                  const x = 46 + idx * step + (step - bw) / 2;
+                  let cursorY = 128;
                   const entries = modelKeys
                     .map((m) => [m, sl.byModel?.[m]?.tokens || 0] as const)
                     .filter(([, toks]) => toks > 0);
@@ -298,13 +299,14 @@ export function QuotaCyclePanel({ transport, quota }: QuotaCyclePanelProps) {
                             x={x}
                             y={cursorY}
                             width={bw}
-                            height={Math.max(1, h)}
+                            height={Math.max(1.5, h)}
+                            rx="2"
                             fill={modelColorMap.get(m) || 'var(--hp-accent)'}
-                            opacity="0.9"
+                            opacity="0.92"
                           />
                         );
                       })}
-                      <text x={x + bw / 2} y="144" text-anchor="middle" class="hp-axis-text">
+                      <text x={x + bw / 2} y="147" text-anchor="middle" class="hp-axis-text">
                         {fmtAxisTime(sl.startAt, windowKind, locale)}
                       </text>
                     </g>
@@ -315,16 +317,16 @@ export function QuotaCyclePanel({ transport, quota }: QuotaCyclePanelProps) {
           )}
 
           {data.models.length > 0 && (
-            <div class="hp-table-wrap" style={{ marginTop: '8px' }}>
+            <div class="hp-table-wrap">
               <table class="hp-req-table">
                 <thead>
                   <tr>
                     <th>{t('quota.cycle.modelCol')}</th>
-                    <th>{t('quota.cycle.tokensCol')}</th>
+                    <th class="hp-col-num">{t('quota.cycle.tokensCol')}</th>
                     <th>{t('quota.cycle.shareCol')}</th>
-                    <th>{t('quota.cycle.reqCol')}</th>
-                    <th>{t('quota.cycle.cacheCol')}</th>
-                    <th>{t('quota.cycle.costCol')}</th>
+                    <th class="hp-col-num">{t('quota.cycle.reqCol')}</th>
+                    <th class="hp-col-num">{t('quota.cycle.cacheCol')}</th>
+                    <th class="hp-col-num">{t('quota.cycle.costCol')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -334,15 +336,15 @@ export function QuotaCyclePanel({ transport, quota }: QuotaCyclePanelProps) {
                         <span class="hp-quota-cycle-dot" style={{ background: m.familyColor }} />
                         <span title={m.model}>{m.modelDisplayName}</span>
                       </td>
-                      <td class="hp-mono">{fmtTokens(m.tokens)}</td>
-                      <td>
+                      <td class="hp-mono hp-col-num">{fmtTokens(m.tokens)}</td>
+                      <td style={{ minWidth: '90px' }}>
                         <div class="hp-bar-bg" title={`${m.sharePct}%`}>
                           <span style={{ width: `${Math.min(100, m.sharePct)}%`, background: m.familyColor }} />
                         </div>
                       </td>
-                      <td class="hp-mono">{m.requests}</td>
-                      <td class="hp-mono">{m.cacheHitRate !== null ? `${m.cacheHitRate}%` : '—'}</td>
-                      <td class="hp-mono">≈{fmtUsd(m.costUsd)}</td>
+                      <td class="hp-mono hp-col-num">{m.requests}</td>
+                      <td class="hp-mono hp-col-num">{m.cacheHitRate !== null ? `${m.cacheHitRate}%` : '—'}</td>
+                      <td class="hp-mono hp-col-num">≈{fmtUsd(m.costUsd)}</td>
                     </tr>
                   ))}
                 </tbody>

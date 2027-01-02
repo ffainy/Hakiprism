@@ -80,9 +80,12 @@ const HAKIAURA_TO_MCP_VAR_MAP: Array<[string, string[]]> = [
   ['--color-background-secondary', ['--hakiaura-surface', '--card', '--background']],
   ['--color-background-tertiary', ['--hakiaura-surface-raised', '--muted', '--secondary']],
   ['--color-text-primary', ['--hakiaura-fg', '--foreground']],
-  ['--color-text-secondary', ['--muted-foreground', '--foreground']],
-  ['--color-border-primary', ['--hakiaura-border-subtle', '--border']],
+  ['--color-text-secondary', ['--hakiaura-fg-secondary', '--secondary-foreground', '--muted-foreground', '--foreground']],
+  ['--color-text-tertiary', ['--hakiaura-fg-muted', '--muted-foreground']],
+  ['--color-border-primary', ['--hakiaura-border-subtle', '--card-border', '--border']],
   ['--color-border-secondary', ['--hakiaura-border-strong', '--border']],
+  ['--font-sans', ['--hakiaura-typo-font-ui', '--font-sans']],
+  ['--font-mono', ['--hakiaura-typo-font-code', '--font-mono', '--editor-font-family']],
 ];
 
 /**
@@ -123,6 +126,7 @@ export function applyHakiauraThemeVars(
   }
 
   root.setAttribute('data-theme', scheme);
+  root.setAttribute('data-hakiaura-synced', '1');
   root.style.colorScheme = scheme;
   return scheme;
 }

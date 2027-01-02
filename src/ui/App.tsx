@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { IconAlert, IconArrowLeft, IconGlobe, IconPrismBrand } from './components/Icons';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { SessionDashboard, type SessionTab } from './components/SessionDashboard';
 import { localeOption, useI18n } from './i18n';
@@ -72,21 +73,13 @@ export function PrismApp({ transport }: PrismAppProps) {
     <div class="hp-shell">
       <header class="hp-header">
         <div class="hp-brand">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <polygon
-              points="11,3.5 18.5,19 3.5,19"
-              stroke="var(--hp-accent)"
-              stroke-width="1.8"
-              stroke-linejoin="round"
-              fill="color-mix(in oklch, var(--hp-accent) 18%, transparent)"
-            />
-            <line x1="1.5" y1="14" x2="6.6" y2="12" stroke="var(--hp-fg)" stroke-width="1.6" stroke-linecap="round" />
-            <line x1="14.5" y1="11" x2="22" y2="9" stroke="var(--prism-system)" stroke-width="1.6" stroke-linecap="round" />
-            <line x1="15.7" y1="13.5" x2="22.5" y2="13.5" stroke="var(--prism-tools)" stroke-width="1.6" stroke-linecap="round" />
-            <line x1="16.9" y1="16" x2="22" y2="18" stroke="var(--prism-user)" stroke-width="1.6" stroke-linecap="round" />
-          </svg>
-          <div>
-            <h1 class="hp-title">Hakiprism</h1>
+          <span class="hp-brand-mark">
+            <IconPrismBrand size={22} />
+          </span>
+          <div class="hp-brand-text">
+            <div class="hp-title-row">
+              <h1 class="hp-title">Hakiprism</h1>
+            </div>
             <p class="hp-subtitle">
               {activeConvId ? t('app.subtitle.session') : t('app.subtitle.overview')}
             </p>
@@ -94,28 +87,39 @@ export function PrismApp({ transport }: PrismAppProps) {
         </div>
 
         <div class="hp-actions">
+          {tState.mode === 'sidecar-aux' && tState.conversationId && activeConvId !== tState.conversationId && (
+            <button
+              type="button"
+              class="hp-btn-primary"
+              onClick={() => setActiveConvId(tState.conversationId)}
+            >
+              <IconArrowLeft size={14} />
+              <span>{t('app.backToCurrent')}</span>
+            </button>
+          )}
           <button
             type="button"
-            class="hp-mini-pill"
+            class="hp-btn-ghost"
             onClick={() => setLocale(nextLocale)}
             title={t('app.switchLanguage')}
             aria-label={t('app.switchLanguage')}
           >
-            {localeOption(nextLocale).shortLabel}
+            <IconGlobe size={15} />
+            <span>{localeOption(nextLocale).shortLabel}</span>
           </button>
-          {tState.mode === 'sidecar-aux' && tState.conversationId && activeConvId !== tState.conversationId && (
-            <button type="button" class="hp-mini-pill accent" onClick={() => setActiveConvId(tState.conversationId)}>
-              {t('app.backToCurrent')}
-            </button>
-          )}
           <span class="hp-badge">
             <span class={`hp-dot ${tState.connected ? 'ok' : tState.error ? 'err' : 'warn'}`} />
-            {t(tState.mode === 'mcp-global' ? 'app.mode.global' : 'app.mode.sidecar')}
+            <span>{t(tState.mode === 'mcp-global' ? 'app.mode.global' : 'app.mode.sidecar')}</span>
           </span>
         </div>
       </header>
 
-      {tState.error && <div class="hp-alert">{t('app.transportError', { error: tState.error })}</div>}
+      {tState.error && (
+        <div class="hp-alert">
+          <IconAlert size={15} />
+          <span>{t('app.transportError', { error: tState.error })}</span>
+        </div>
+      )}
 
       {tState.connected ? (
         activeConvId ? (

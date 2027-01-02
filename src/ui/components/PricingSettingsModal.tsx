@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'preact/hooks';
 import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { PricingCatalogData, PricingOverrideEntry } from '../types';
+import { IconAlert, IconSliders, IconX } from './Icons';
 
 interface PricingSettingsModalProps {
   transport: PrismTransport;
@@ -92,6 +93,14 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const persistOverrides = async (next: Record<string, PricingOverrideEntry>) => {
     setError(null);
@@ -193,19 +202,35 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
         onClick={(e) => e.stopPropagation()}
       >
         <div class="hp-card-head hp-wrap">
-          <h2>{t('pricing.title')}</h2>
+          <div class="hp-card-title-group">
+            <span class="hp-icon-tile sm tone-gold">
+              <IconSliders size={14} />
+            </span>
+            <h2>{t('pricing.title')}</h2>
+          </div>
           <div class="hp-toolbar-inline">
-            <button type="button" class="hp-mini-pill" onClick={() => void handleResetAll()} disabled={loading}>
+            <button type="button" class="hp-btn" onClick={() => void handleResetAll()} disabled={loading}>
               {t('pricing.resetAll')}
             </button>
-            <button type="button" class="hp-btn" onClick={onClose}>
-              {t('pricing.close')}
+            <button
+              type="button"
+              class="hp-btn-ghost hp-btn-icon"
+              onClick={onClose}
+              title={t('pricing.close')}
+              aria-label={t('pricing.close')}
+            >
+              <IconX size={16} />
             </button>
           </div>
         </div>
 
-        {savedMsg && <div class="hp-note">{savedMsg}</div>}
-        {error && <div class="hp-alert">{error}</div>}
+        {savedMsg && <div class="hp-pill tone-ok" style={{ alignSelf: 'flex-start' }}>{savedMsg}</div>}
+        {error && (
+          <div class="hp-alert">
+            <IconAlert size={15} />
+            <span>{error}</span>
+          </div>
+        )}
 
         {loading && !catalog ? (
           <p class="hp-empty">{t('overview.syncing')}</p>
@@ -217,10 +242,10 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                   <tr>
                     <th>{t('pricing.col.model')}</th>
                     <th>{t('pricing.col.source')}</th>
-                    <th>{t('pricing.col.input')}</th>
-                    <th>{t('pricing.col.cacheRead')}</th>
-                    <th>{t('pricing.col.cacheWrite')}</th>
-                    <th>{t('pricing.col.output')}</th>
+                    <th class="hp-col-num">{t('pricing.col.input')}</th>
+                    <th class="hp-col-num">{t('pricing.col.cacheRead')}</th>
+                    <th class="hp-col-num">{t('pricing.col.cacheWrite')}</th>
+                    <th class="hp-col-num">{t('pricing.col.output')}</th>
                     <th>{t('pricing.col.actions')}</th>
                   </tr>
                 </thead>
@@ -234,7 +259,7 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                             class="hp-quota-cycle-dot"
                             style={{ background: m.familyColor || 'var(--hp-accent)' }}
                           />
-                          <span title={m.key}>{m.displayName}</span>
+                          <span title={m.key} style={{ fontWeight: 550 }}>{m.displayName}</span>
                           {m.schedules && m.schedules.length > 0 && (
                             <span class="hp-pricing-schedule">
                               {m.schedules
@@ -252,7 +277,7 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                         </td>
                         {isEditing ? (
                           <>
-                            <td>
+                            <td class="hp-col-num">
                               <input
                                 class="hp-input hp-rate-input"
                                 value={form.input}
@@ -261,7 +286,7 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                                 }
                               />
                             </td>
-                            <td>
+                            <td class="hp-col-num">
                               <input
                                 class="hp-input hp-rate-input"
                                 value={form.cacheRead}
@@ -270,7 +295,7 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                                 }
                               />
                             </td>
-                            <td>
+                            <td class="hp-col-num">
                               <input
                                 class="hp-input hp-rate-input"
                                 value={form.cacheWrite}
@@ -279,7 +304,7 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                                 }
                               />
                             </td>
-                            <td>
+                            <td class="hp-col-num">
                               <input
                                 class="hp-input hp-rate-input"
                                 value={form.output}
@@ -292,12 +317,13 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                               <div class="hp-toolbar-inline">
                                 <button
                                   type="button"
-                                  class="hp-mini-pill accent"
+                                  class="hp-btn-primary"
+                                  style={{ height: '28px', padding: '0 10px' }}
                                   onClick={() => void commitEdit(m.key, m.canonicalKey)}
                                 >
                                   {t('pricing.save')}
                                 </button>
-                                <button type="button" class="hp-mini-pill" onClick={() => setEditKey(null)}>
+                                <button type="button" class="hp-btn-ghost" style={{ height: '28px' }} onClick={() => setEditKey(null)}>
                                   {t('pricing.cancel')}
                                 </button>
                               </div>
@@ -305,15 +331,16 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                           </>
                         ) : (
                           <>
-                            <td class="hp-mono">{m.rates.input}</td>
-                            <td class="hp-mono">{m.rates.cacheRead ?? 0}</td>
-                            <td class="hp-mono">{m.rates.cacheWrite ?? 0}</td>
-                            <td class="hp-mono">{m.rates.output}</td>
+                            <td class="hp-mono hp-col-num">{m.rates.input}</td>
+                            <td class="hp-mono hp-col-num">{m.rates.cacheRead ?? 0}</td>
+                            <td class="hp-mono hp-col-num">{m.rates.cacheWrite ?? 0}</td>
+                            <td class="hp-mono hp-col-num">{m.rates.output}</td>
                             <td>
                               <div class="hp-toolbar-inline">
                                 <button
                                   type="button"
-                                  class="hp-mini-pill"
+                                  class="hp-btn-ghost"
+                                  style={{ height: '28px' }}
                                   onClick={() => startEdit(m.key, m.canonicalKey, m)}
                                 >
                                   {t('pricing.edit')}
@@ -321,7 +348,8 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                                 {m.source === 'override' && (
                                   <button
                                     type="button"
-                                    class="hp-mini-pill"
+                                    class="hp-btn-ghost"
+                                    style={{ height: '28px' }}
                                     onClick={() => void clearOverride(m.key, m.canonicalKey)}
                                   >
                                     {t('pricing.clear')}
@@ -346,41 +374,31 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                     class="hp-input hp-rate-input"
                     placeholder="longAt tokens"
                     value={form.longAt}
-                    onInput={(e) =>
-                      setForm((f) => ({ ...f, longAt: (e.target as HTMLInputElement).value }))
-                    }
+                    onInput={(e) => setForm((f) => ({ ...f, longAt: (e.target as HTMLInputElement).value }))}
                   />
                   <input
                     class="hp-input hp-rate-input"
                     placeholder="long in"
                     value={form.longInput}
-                    onInput={(e) =>
-                      setForm((f) => ({ ...f, longInput: (e.target as HTMLInputElement).value }))
-                    }
+                    onInput={(e) => setForm((f) => ({ ...f, longInput: (e.target as HTMLInputElement).value }))}
                   />
                   <input
                     class="hp-input hp-rate-input"
                     placeholder="long cacheRead"
                     value={form.longCacheRead}
-                    onInput={(e) =>
-                      setForm((f) => ({ ...f, longCacheRead: (e.target as HTMLInputElement).value }))
-                    }
+                    onInput={(e) => setForm((f) => ({ ...f, longCacheRead: (e.target as HTMLInputElement).value }))}
                   />
                   <input
                     class="hp-input hp-rate-input"
                     placeholder="long cacheWrite"
                     value={form.longCacheWrite}
-                    onInput={(e) =>
-                      setForm((f) => ({ ...f, longCacheWrite: (e.target as HTMLInputElement).value }))
-                    }
+                    onInput={(e) => setForm((f) => ({ ...f, longCacheWrite: (e.target as HTMLInputElement).value }))}
                   />
                   <input
                     class="hp-input hp-rate-input"
                     placeholder="long out"
                     value={form.longOutput}
-                    onInput={(e) =>
-                      setForm((f) => ({ ...f, longOutput: (e.target as HTMLInputElement).value }))
-                    }
+                    onInput={(e) => setForm((f) => ({ ...f, longOutput: (e.target as HTMLInputElement).value }))}
                   />
                 </div>
               </div>
@@ -399,40 +417,32 @@ export function PricingSettingsModal({ transport, onClose, onSaved }: PricingSet
                   class="hp-input hp-rate-input"
                   placeholder="in"
                   value={customForm.input}
-                  onInput={(e) =>
-                    setCustomForm((f) => ({ ...f, input: (e.target as HTMLInputElement).value }))
-                  }
+                  onInput={(e) => setCustomForm((f) => ({ ...f, input: (e.target as HTMLInputElement).value }))}
                 />
                 <input
                   class="hp-input hp-rate-input"
                   placeholder="cacheRead"
                   value={customForm.cacheRead}
-                  onInput={(e) =>
-                    setCustomForm((f) => ({ ...f, cacheRead: (e.target as HTMLInputElement).value }))
-                  }
+                  onInput={(e) => setCustomForm((f) => ({ ...f, cacheRead: (e.target as HTMLInputElement).value }))}
                 />
                 <input
                   class="hp-input hp-rate-input"
                   placeholder="cacheWrite"
                   value={customForm.cacheWrite}
-                  onInput={(e) =>
-                    setCustomForm((f) => ({ ...f, cacheWrite: (e.target as HTMLInputElement).value }))
-                  }
+                  onInput={(e) => setCustomForm((f) => ({ ...f, cacheWrite: (e.target as HTMLInputElement).value }))}
                 />
                 <input
                   class="hp-input hp-rate-input"
                   placeholder="out"
                   value={customForm.output}
-                  onInput={(e) =>
-                    setCustomForm((f) => ({ ...f, output: (e.target as HTMLInputElement).value }))
-                  }
+                  onInput={(e) => setCustomForm((f) => ({ ...f, output: (e.target as HTMLInputElement).value }))}
                 />
-                <button type="button" class="hp-mini-pill accent" onClick={() => void addCustom()}>
+                <button type="button" class="hp-btn-primary" onClick={() => void addCustom()}>
                   {t('pricing.save')}
                 </button>
               </div>
             </div>
-            <p class="hp-dim hp-mono" style={{ fontSize: '10.5px' }}>
+            <p class="hp-dim hp-mono" style={{ fontSize: '12px', margin: 0 }}>
               {t('pricing.perMillion')}
               {catalog?.updatedAt ? ` · ${catalog.updatedAt}` : ''}
             </p>

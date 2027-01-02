@@ -176,7 +176,7 @@ export const zhCN: Record<TranslationKey, string> = {
   'tabs.files': '文件',
   'tabs.commands': '命令',
   'tabs.fleet': '舰队',
-  'session.backOverview': '← 概览',
+  'session.backOverview': '概览',
   'session.workspace': '工作区',
   'session.liveTooltip': '切换运行时的 2.5 秒实时刷新（仅页面可见时）',
   'session.live': '● 实时',

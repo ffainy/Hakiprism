@@ -3,6 +3,7 @@ import { BAND_META, fmtMs, fmtSignedTokens, fmtTokens } from '../format';
 import { useI18n } from '../i18n';
 import { localizeCoreText } from '../i18n/core-text';
 import type { TimelinePoint } from '../types';
+import { IconActivity, IconExternal } from './Icons';
 
 const DEFAULT_WINDOW_SIZE = 64;
 const MIN_ZOOM_SPAN = 8;
@@ -25,7 +26,6 @@ function aggregateByTurn(points: TimelinePoint[]): TimelinePoint[] {
     if (!prev) {
       byTurn.set(p.turn, { ...p, toolCalls: [...p.toolCalls], milestones: [...p.milestones] });
     } else {
-      // Take latest context total for the turn, sum delta/outputs/timings
       byTurn.set(p.turn, {
         ...p,
         deltaContext: prev.deltaContext + p.deltaContext,
@@ -77,7 +77,6 @@ export function TimelineChart({
     [timeline, granularity],
   );
 
-  // Keep default window synced when switching conversations or granularity
   useEffect(() => {
     const prevLen = prevLenRef.current;
     prevLenRef.current = series.length;
@@ -105,7 +104,10 @@ export function TimelineChart({
   if (series.length === 0) {
     return (
       <section class="hp-card">
-        <h2>{t('timeline.title')}</h2>
+        <div class="hp-card-title-group">
+          <IconActivity size={16} />
+          <h2>{t('timeline.title')}</h2>
+        </div>
         <p class="hp-empty">{t('timeline.empty')}</p>
       </section>
     );
@@ -117,19 +119,18 @@ export function TimelineChart({
     visibleSeries[visibleSeries.length - 1];
 
   const W = 760;
-  const H = 220;
-  const padL = 48;
-  const padR = overlay !== 'none' ? 46 : 14;
-  const padT = 22;
-  const padB = 26;
+  const H = 228;
+  const padL = 50;
+  const padR = overlay !== 'none' ? 48 : 16;
+  const padT = 24;
+  const padB = 28;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
   const n = visibleSeries.length;
   const stepW = plotW / Math.max(1, n);
-  const barW = Math.max(3, Math.min(28, stepW * 0.72));
+  const barW = Math.max(3, Math.min(26, stepW * 0.68));
 
-  // Left Y scale
   let maxVal = 1;
   let minVal = 0;
   if (valueMode === 'total') {
@@ -144,7 +145,6 @@ export function TimelineChart({
   const yOf = (val: number) => padT + ((maxVal - val) / spanY) * plotH;
   const zeroY = yOf(0);
 
-  // Right overlay scale
   const overlayVal = (p: TimelinePoint) => {
     if (overlay === 'ttft') return p.ttftMs;
     if (overlay === 'tps') return p.tps;
@@ -152,10 +152,7 @@ export function TimelineChart({
     if (overlay === 'cache') return p.cacheHitRate ?? 0;
     return 0;
   };
-  const overlayMax =
-    overlay === 'cache'
-      ? 100
-      : Math.max(1, ...visibleSeries.map(overlayVal));
+  const overlayMax = overlay === 'cache' ? 100 : Math.max(1, ...visibleSeries.map(overlayVal));
   const overlayY = (v: number) => padT + (1 - Math.min(1, Math.max(0, v / overlayMax))) * plotH;
 
   const overlayPath =
@@ -219,7 +216,6 @@ export function TimelineChart({
     const curEnd = zoomRange ? zoomRange[1] : series.length - 1;
     const curSpan = curEnd - curStart + 1;
 
-    // Horizontal trackpad pan or Shift+wheel pan
     const horizontalPan = Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey;
     if (horizontalPan) {
       if (!zoomRange) return;
@@ -230,7 +226,6 @@ export function TimelineChart({
       return;
     }
 
-    // Do not trap vertical page scroll when already fully zoomed out and scrolling down
     if (!zoomRange && e.deltaY > 0) return;
     e.preventDefault();
 
@@ -294,27 +289,46 @@ export function TimelineChart({
   return (
     <section class="hp-card">
       <div class="hp-card-head hp-wrap">
-        <h2>
-          {t('timeline.titleCount', {
-            visible: visibleSeries.length,
-            totalSuffix: zoomRange ? ` / ${series.length}` : '',
-            unit: t(granularity === 'step' ? 'timeline.unit.calls' : 'timeline.unit.turns'),
-          })}
-        </h2>
+        <div class="hp-card-title-group">
+          <IconActivity size={16} />
+          <h2>
+            {t('timeline.titleCount', {
+              visible: visibleSeries.length,
+              totalSuffix: zoomRange ? ` / ${series.length}` : '',
+              unit: t(granularity === 'step' ? 'timeline.unit.calls' : 'timeline.unit.turns'),
+            })}
+          </h2>
+        </div>
         <div class="hp-toolbar-inline">
           <div class="hp-seg-group">
-            <button type="button" class={`hp-seg-btn ${granularity === 'step' ? 'active' : ''}`} onClick={() => setGranularity('step')}>
+            <button
+              type="button"
+              class={`hp-seg-btn ${granularity === 'step' ? 'active' : ''}`}
+              onClick={() => setGranularity('step')}
+            >
               {t('timeline.step')}
             </button>
-            <button type="button" class={`hp-seg-btn ${granularity === 'turn' ? 'active' : ''}`} onClick={() => setGranularity('turn')}>
+            <button
+              type="button"
+              class={`hp-seg-btn ${granularity === 'turn' ? 'active' : ''}`}
+              onClick={() => setGranularity('turn')}
+            >
               {t('timeline.turn')}
             </button>
           </div>
           <div class="hp-seg-group">
-            <button type="button" class={`hp-seg-btn ${valueMode === 'total' ? 'active' : ''}`} onClick={() => setValueMode('total')}>
+            <button
+              type="button"
+              class={`hp-seg-btn ${valueMode === 'total' ? 'active' : ''}`}
+              onClick={() => setValueMode('total')}
+            >
               {t('timeline.total')}
             </button>
-            <button type="button" class={`hp-seg-btn ${valueMode === 'delta' ? 'active' : ''}`} onClick={() => setValueMode('delta')}>
+            <button
+              type="button"
+              class={`hp-seg-btn ${valueMode === 'delta' ? 'active' : ''}`}
+              onClick={() => setValueMode('delta')}
+            >
               {t('timeline.delta')}
             </button>
           </div>
@@ -346,9 +360,7 @@ export function TimelineChart({
               onClick={toggleWindowPreset}
               title={t('timeline.zoomHint')}
             >
-              {zoomRange
-                ? t('timeline.resetZoom', { total: series.length })
-                : t('timeline.last64')}
+              {zoomRange ? t('timeline.resetZoom', { total: series.length }) : t('timeline.last64')}
             </button>
           )}
         </div>
@@ -367,14 +379,20 @@ export function TimelineChart({
           onPointerCancel={endDrag}
           onDblClick={toggleWindowPreset}
         >
-          {/* Horizontal grid lines */}
+          <defs>
+            <linearGradient id="hpAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--hp-accent)" stop-opacity="0.34" />
+              <stop offset="100%" stop-color="var(--hp-accent)" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+
           {[0, 0.25, 0.5, 0.75, 1].map((f) => {
             const val = minVal + spanY * f;
             const y = yOf(val);
             return (
               <g key={f}>
-                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--hp-border)" stroke-dasharray="2 3" />
-                <text x={padL - 6} y={y + 3.5} text-anchor="end" class="hp-axis-text">
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--hp-chart-grid)" stroke-dasharray="2 3" />
+                <text x={padL - 8} y={y + 4} text-anchor="end" class="hp-axis-text">
                   {fmtTokens(val)}
                 </text>
               </g>
@@ -382,39 +400,35 @@ export function TimelineChart({
           })}
 
           {valueMode === 'delta' && (
-            <line x1={padL} y1={zeroY} x2={W - padR} y2={zeroY} stroke="var(--hp-fg-dim)" stroke-width="1" />
+            <line x1={padL} y1={zeroY} x2={W - padR} y2={zeroY} stroke="var(--hp-border-strong)" stroke-width="1" />
           )}
 
-          {/* Right Y axis labels */}
           {overlay !== 'none' &&
             [0, 0.5, 1].map((f) => {
               const v = overlayMax * f;
               const y = overlayY(v);
               const label =
-                overlay === 'cache'
-                  ? `${Math.round(v)}%`
-                  : overlay === 'tps'
-                    ? `${Math.round(v)}`
-                    : fmtMs(v);
+                overlay === 'cache' ? `${Math.round(v)}%` : overlay === 'tps' ? `${Math.round(v)}` : fmtMs(v);
               return (
-                <text key={f} x={W - padR + 6} y={y + 3.5} text-anchor="start" class="hp-axis-text overlay">
+                <text key={f} x={W - padR + 8} y={y + 4} text-anchor="start" class="hp-axis-text overlay">
                   {label}
                 </text>
               );
             })}
 
-          {/* Compact area or stacked bars */}
           {compactArea && valueMode === 'total' && n > 1 ? (
             <g>
               <polygon
                 points={`${(padL + stepW / 2).toFixed(1)},${zeroY.toFixed(1)} ${areaPoints} ${(padL + (n - 1) * stepW + stepW / 2).toFixed(1)},${zeroY.toFixed(1)}`}
-                fill="color-mix(in oklch, var(--hp-accent) 26%, transparent)"
+                fill="url(#hpAreaGrad)"
               />
               <polyline
                 points={areaPoints}
                 fill="none"
-                stroke="var(--hp-accent)"
+                stroke="var(--hp-accent-bright)"
                 stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
               />
             </g>
           ) : (
@@ -434,19 +448,18 @@ export function TimelineChart({
                     y={yTop}
                     width={barW}
                     height={h}
-                    rx={1.5}
+                    rx="2"
                     fill={fill}
-                    opacity={isSelected ? 1 : 0.82}
+                    opacity={isSelected ? 1 : 0.84}
                     stroke={isSelected ? 'var(--hp-fg)' : 'none'}
-                    stroke-width={isSelected ? 1.2 : 0}
+                    stroke-width={isSelected ? 1.4 : 0}
                   />
                 );
               }
 
-              // Stacked six-band bar
               let runningVal = 0;
               return (
-                <g key={p.stepIndex} opacity={isSelected ? 1 : 0.86}>
+                <g key={p.stepIndex} opacity={isSelected ? 1 : 0.88}>
                   {BAND_META.map((band) => {
                     const v = p.bands[band.key] || 0;
                     if (v <= 0) return null;
@@ -454,20 +467,18 @@ export function TimelineChart({
                     const y0 = yOf(runningVal);
                     runningVal += v;
                     const h = Math.max(0.5, y0 - y1);
-                    return (
-                      <rect key={band.key} x={x} y={y1} width={barW} height={h} fill={band.color} />
-                    );
+                    return <rect key={band.key} x={x} y={y1} width={barW} height={h} rx="1.2" fill={band.color} />;
                   })}
                   {isSelected && (
                     <rect
-                      x={x - 1}
-                      y={yOf(p.contextTotal) - 1}
-                      width={barW + 2}
-                      height={Math.max(2, zeroY - yOf(p.contextTotal) + 2)}
+                      x={x - 1.5}
+                      y={yOf(p.contextTotal) - 1.5}
+                      width={barW + 3}
+                      height={Math.max(2, zeroY - yOf(p.contextTotal) + 3)}
                       fill="none"
                       stroke="var(--hp-fg)"
-                      stroke-width="1.2"
-                      rx="2"
+                      stroke-width="1.4"
+                      rx="3"
                     />
                   )}
                 </g>
@@ -475,12 +486,17 @@ export function TimelineChart({
             })
           )}
 
-          {/* Overlay line */}
           {overlayPath && (
-            <path d={overlayPath} fill="none" stroke="var(--hp-warn)" stroke-width="1.8" stroke-linecap="round" />
+            <path
+              d={overlayPath}
+              fill="none"
+              stroke="var(--hp-warn)"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
           )}
 
-          {/* Milestones & invisible hit targets */}
           {visibleSeries.map((p, idx) => {
             const cx = padL + idx * stepW + stepW / 2;
             const retryCount = Number(p.retryCount || 0);
@@ -500,23 +516,28 @@ export function TimelineChart({
               ...(p.errorKind ? [`error: ${p.errorKind}`] : []),
               ...(retryCount > 0 ? [`retry ×${retryCount}`] : []),
             ].join(' · ');
-            const showTick = n <= 16 || idx === 0 || idx === n - 1 || idx % Math.ceil(n / 10) === 0;
+            const tickStep = Math.max(1, Math.ceil(n / 10));
+            const showTick =
+              n <= 16 ||
+              idx === 0 ||
+              idx === n - 1 ||
+              (idx % tickStep === 0 && n - 1 - idx >= Math.ceil(tickStep * 0.65));
 
             return (
               <g key={`hit-${p.stepIndex}`}>
                 {hasMilestone && (
-                  <circle cx={cx} cy={padT - 8} r={3.5} fill={flagColor}>
+                  <circle cx={cx} cy={padT - 9} r={3.6} fill={flagColor}>
                     <title>{flagTitle}</title>
                   </circle>
                 )}
                 {isRateAlert && n <= 40 && (
-                  <text x={cx} y={padT - 13} text-anchor="middle" class="hp-retry-flag" fill="var(--hp-err)">
+                  <text x={cx} y={padT - 15} text-anchor="middle" class="hp-retry-flag" fill="var(--hp-err)">
                     {p.errorKind === 'rate_limited' ? '429' : '!'}
                     {retryCount > 0 ? `×${retryCount}` : ''}
                   </text>
                 )}
                 {showTick && (
-                  <text x={cx} y={H - 7} text-anchor="middle" class="hp-axis-text">
+                  <text x={cx} y={H - 8} text-anchor="middle" class="hp-axis-text">
                     {granularity === 'turn' ? `T${p.turn}` : `#${p.stepIndex}`}
                   </text>
                 )}
@@ -543,11 +564,10 @@ export function TimelineChart({
         </svg>
       </div>
 
-      {/* Bottom 3-line Step Summary */}
       {activePoint && (
         <div class="hp-step-summary">
           <div class="hp-step-summary-head">
-            <span class="hp-mono">
+            <span class="hp-mono" style={{ fontWeight: 600, color: 'var(--hp-fg)' }}>
               {t('timeline.stepSummary', {
                 step: activePoint.stepIndex,
                 turn: activePoint.turn,
@@ -564,7 +584,8 @@ export function TimelineChart({
                   class="hp-mini-pill accent"
                   onClick={() => onInspectInBrowser(activePoint.stepIndex)}
                 >
-                  {t('timeline.inspectUpTo', { step: activePoint.stepIndex })}
+                  <IconExternal size={13} />
+                  <span>{t('timeline.inspectUpTo', { step: activePoint.stepIndex })}</span>
                 </button>
               )}
             </div>
@@ -585,9 +606,7 @@ export function TimelineChart({
           </div>
           <div class="hp-summary-row">
             <span class="hp-sum-tag resp">{t('timeline.summary.response')}</span>
-            <span class="hp-sum-text">
-              {activePoint.summary.response || t('timeline.thinkingOnly')}
-            </span>
+            <span class="hp-sum-text">{activePoint.summary.response || t('timeline.thinkingOnly')}</span>
           </div>
         </div>
       )}

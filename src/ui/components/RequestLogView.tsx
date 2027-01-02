@@ -3,6 +3,16 @@ import { fmtMs, fmtTokens, fmtUsd } from '../format';
 import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { RequestLogResponse, RequestLogRow } from '../types';
+import {
+  IconActivity,
+  IconAlert,
+  IconClock,
+  IconDollar,
+  IconList,
+  IconRefresh,
+  IconTokens,
+  IconZap,
+} from './Icons';
 
 type RangeKey = 'today' | '7d' | '30d' | 'all';
 type CacheFilterKey = 'all' | 'hot' | 'warm' | 'miss';
@@ -193,8 +203,9 @@ export function RequestLogView({
               <option value="cli">{t('reqLog.source.cli')}</option>
             </select>
 
-            <button type="button" class="hp-btn" onClick={() => void fetchLog()} disabled={loading}>
-              {loading ? t('overview.syncing') : t('overview.refresh')}
+            <button type="button" class="hp-btn-primary" onClick={() => void fetchLog()} disabled={loading}>
+              <IconRefresh size={14} class={loading ? 'hp-spin' : ''} />
+              <span>{loading ? t('overview.syncing') : t('overview.refresh')}</span>
             </button>
           </div>
         </div>
@@ -202,64 +213,110 @@ export function RequestLogView({
 
       {isSessionMode && (
         <div class="hp-req-toolbar">
-          <div class="hp-toolbar-inline">
-            <div class="hp-seg-group">
-              {(['all', 'hot', 'warm', 'miss'] as const).map((tier) => (
-                <button
-                  key={tier}
-                  type="button"
-                  class={`hp-seg-btn ${cacheFilter === tier ? 'active' : ''}`}
-                  onClick={() => setCacheFilter(tier)}
-                >
-                  {tier === 'all'
-                    ? t('reqLog.allCache')
-                    : tier === 'hot'
-                      ? t('reqLog.cache.hot')
-                      : tier === 'warm'
-                        ? t('reqLog.cache.warm')
-                        : t('reqLog.cache.miss')}
-                </button>
-              ))}
-            </div>
-            <button type="button" class="hp-btn" onClick={() => void fetchLog()} disabled={loading}>
-              {loading ? t('overview.syncing') : t('overview.refresh')}
-            </button>
+          <div class="hp-seg-group">
+            {(['all', 'hot', 'warm', 'miss'] as const).map((tier) => (
+              <button
+                key={tier}
+                type="button"
+                class={`hp-seg-btn ${cacheFilter === tier ? 'active' : ''}`}
+                onClick={() => setCacheFilter(tier)}
+              >
+                {tier === 'all'
+                  ? t('reqLog.allCache')
+                  : tier === 'hot'
+                    ? t('reqLog.cache.hot')
+                    : tier === 'warm'
+                      ? t('reqLog.cache.warm')
+                      : t('reqLog.cache.miss')}
+              </button>
+            ))}
           </div>
+          <button type="button" class="hp-btn" onClick={() => void fetchLog()} disabled={loading}>
+            <IconRefresh size={14} class={loading ? 'hp-spin' : ''} />
+            <span>{loading ? t('overview.syncing') : t('overview.refresh')}</span>
+          </button>
         </div>
       )}
 
-      {error && <div class="hp-alert">{t('reqLog.error', { error })}</div>}
+      {error && (
+        <div class="hp-alert">
+          <IconAlert size={15} />
+          <span>{t('reqLog.error', { error })}</span>
+        </div>
+      )}
 
       {summary && (
         <div class="hp-kpi-grid hp-req-summary">
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('reqLog.sum.requests')}</span>
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile sm tone-info">
+                  <IconList size={13} />
+                </span>
+                <span class="hp-kpi-label">{t('reqLog.sum.requests')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val">{summary.requests.toLocaleString(locale)}</strong>
           </div>
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('reqLog.sum.tokens')}</span>
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile sm tone-accent">
+                  <IconTokens size={13} />
+                </span>
+                <span class="hp-kpi-label">{t('reqLog.sum.tokens')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val">{fmtTokens(totalTokens)}</strong>
             <span class="hp-kpi-sub">
               {fmtTokens(summary.inputTokens)} / {fmtTokens(summary.cacheReadTokens)} /{' '}
               {fmtTokens(summary.outputTokens)}
             </span>
           </div>
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('reqLog.sum.cache')}</span>
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile sm tone-ok">
+                  <IconZap size={13} />
+                </span>
+                <span class="hp-kpi-label">{t('reqLog.sum.cache')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val hp-val-ok">
               {summary.cacheHitRate !== null ? `${summary.cacheHitRate}%` : '—'}
             </strong>
           </div>
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('reqLog.sum.cost')}</span>
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile sm tone-gold">
+                  <IconDollar size={13} />
+                </span>
+                <span class="hp-kpi-label">{t('reqLog.sum.cost')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val">≈{fmtUsd(summary.costUsd)}</strong>
           </div>
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('reqLog.sum.ttft')}</span>
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile sm tone-purple">
+                  <IconClock size={13} />
+                </span>
+                <span class="hp-kpi-label">{t('reqLog.sum.ttft')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val">{summary.avgTtftMs !== null ? fmtMs(summary.avgTtftMs) : '—'}</strong>
           </div>
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('reqLog.sum.tps')}</span>
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile sm tone-accent">
+                  <IconActivity size={13} />
+                </span>
+                <span class="hp-kpi-label">{t('reqLog.sum.tps')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val">
               {summary.avgTps !== null ? `${summary.avgTps} tok/s` : '—'}
             </strong>
@@ -269,10 +326,13 @@ export function RequestLogView({
 
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>{t('reqLog.title', { count: data?.total ?? 0 })}</h2>
+          <div class="hp-card-title-group">
+            <IconList size={16} />
+            <h2>{t('reqLog.title', { count: data?.total ?? 0 })}</h2>
+          </div>
           <div class="hp-toolbar-inline">
             {loading && <span class="hp-dim">{t('reqLog.loading')}</span>}
-            <span class="hp-dim hp-mono" style={{ fontSize: '11px' }}>
+            <span class="hp-dim hp-mono" style={{ fontSize: '12px' }}>
               {t('reqLog.pageInfo', { page: data?.page ?? page, pages: totalPages, total: data?.total ?? 0 })}
             </span>
             <button
@@ -305,12 +365,12 @@ export function RequestLogView({
                   {!isSessionMode && <th>{t('reqLog.col.session')}</th>}
                   <th>{t('reqLog.col.step')}</th>
                   <th>{t('reqLog.col.model')}</th>
-                  <th>{t('reqLog.col.tokens')}</th>
-                  <th>{t('reqLog.col.cache')}</th>
-                  <th>{t('reqLog.col.ttft')}</th>
-                  <th>{t('reqLog.col.total')}</th>
-                  <th>{t('reqLog.col.tps')}</th>
-                  <th>{t('reqLog.col.cost')}</th>
+                  <th class="hp-col-num">{t('reqLog.col.tokens')}</th>
+                  <th class="hp-col-num">{t('reqLog.col.cache')}</th>
+                  <th class="hp-col-num">{t('reqLog.col.ttft')}</th>
+                  <th class="hp-col-num">{t('reqLog.col.total')}</th>
+                  <th class="hp-col-num">{t('reqLog.col.tps')}</th>
+                  <th class="hp-col-num">{t('reqLog.col.cost')}</th>
                   <th>{t('reqLog.col.status')}</th>
                 </tr>
               </thead>
@@ -341,12 +401,19 @@ export function RequestLogView({
                     <tr
                       key={`${row.conversationId}:${row.stepIndex}`}
                       class="hp-req-row"
+                      tabIndex={0}
                       title={
                         isSessionMode
                           ? t('reqLog.jumpStep', { step: row.stepIndex })
                           : `${row.conversationId} · ${t('reqLog.jumpStep', { step: row.stepIndex })}`
                       }
                       onClick={() => handleRowClick(row)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleRowClick(row);
+                        }
+                      }}
                     >
                       <td class="hp-mono">{fmtRowTime(row.createdMs, locale)}</td>
                       {!isSessionMode && (
@@ -364,12 +431,12 @@ export function RequestLogView({
                         </span>
                       </td>
                       <td
-                        class="hp-mono"
+                        class="hp-mono hp-col-num"
                         title={`In ${row.inputTokens} · CacheRead ${row.cacheReadTokens} · CacheWrite ${row.cacheWriteTokens} · Out ${row.outputTokens}`}
                       >
                         {fmtTokens(row.inputTokens)} / {fmtTokens(cachedTok)} / {fmtTokens(row.outputTokens)}
                       </td>
-                      <td class="hp-mono">
+                      <td class="hp-mono hp-col-num">
                         <span>{row.cacheHitRate !== null ? `${row.cacheHitRate}%` : '—'}</span>
                         {row.cacheTier && (
                           <span class={`hp-pill hp-req-tier ${cacheTierTone(row.cacheTier)}`}>
@@ -377,12 +444,12 @@ export function RequestLogView({
                           </span>
                         )}
                       </td>
-                      <td class="hp-mono">{row.ttftMs !== null ? fmtMs(row.ttftMs) : '—'}</td>
-                      <td class="hp-mono">
+                      <td class="hp-mono hp-col-num">{row.ttftMs !== null ? fmtMs(row.ttftMs) : '—'}</td>
+                      <td class="hp-mono hp-col-num">
                         {row.totalMs !== null ? `${row.totalMsEstimated ? '≈' : ''}${fmtMs(row.totalMs)}` : '—'}
                       </td>
                       <td
-                        class="hp-mono"
+                        class="hp-mono hp-col-num"
                         title={t('reqLog.tpsTooltip', {
                           overall: row.overallTps !== null ? row.overallTps : '—',
                           streaming: row.streamingTps !== null ? row.streamingTps : '—',
@@ -392,7 +459,7 @@ export function RequestLogView({
                         <span class="hp-dim"> / </span>
                         {row.streamingTps !== null ? row.streamingTps : '—'}
                       </td>
-                      <td class="hp-mono">
+                      <td class="hp-mono hp-col-num">
                         <span title={pricingLabel}>≈{fmtUsd(row.costUsd)}</span>
                         {pricingLabel && (
                           <span

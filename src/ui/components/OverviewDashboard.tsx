@@ -3,6 +3,26 @@ import { fmtMs, fmtRelativeTime, fmtTokens, fmtUsd } from '../format';
 import { useI18n } from '../i18n';
 import type { PrismTransport } from '../transport-types';
 import type { OverviewData, QuotaSummaryData } from '../types';
+import {
+  IconActivity,
+  IconAlert,
+  IconCalendar,
+  IconClock,
+  IconDollar,
+  IconGauge,
+  IconGrid,
+  IconList,
+  IconMessage,
+  IconRefresh,
+  IconSearch,
+  IconSliders,
+  IconSparkles,
+  IconTerminal,
+  IconTokens,
+  IconWrench,
+  IconZap,
+} from './Icons';
+import { DotMatrixChart, MicroProgressBar, SegmentedBar, TickBarChart } from './MicroCharts';
 import { PricingSettingsModal } from './PricingSettingsModal';
 import { QuotaCyclePanel } from './QuotaCyclePanel';
 import { RequestLogView } from './RequestLogView';
@@ -36,12 +56,18 @@ function fmtSlotRange(slot: number): string {
   return `${fmt(startMin)}–${fmt(endMin)}`;
 }
 
+function detectQuotaBrand(name: string): 'gemini' | 'claude' | null {
+  const low = name.toLowerCase();
+  if (low.includes('gemini')) return 'gemini';
+  if (low.includes('claude')) return 'claude';
+  return null;
+}
+
 function buildHeatmapCells(heatmap: OverviewData['heatmap'], weeks = 16) {
   const byDate = new Map(heatmap.map((h) => [h.date, h]));
   const totalDays = weeks * 7;
   const now = new Date();
   const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  // Align end of grid to Saturday (day 6) so columns are Mon/Sun weeks cleanly
   const endOffset = 6 - todayMidnight.getDay();
   const endDate = new Date(todayMidnight.getTime() + endOffset * 86_400_000);
   const startDate = new Date(endDate.getTime() - (totalDays - 1) * 86_400_000);
@@ -151,7 +177,6 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
     void fetchOverview();
   }, [fetchOverview]);
 
-  // Debounce search input cleanly
   useEffect(() => {
     const timer = window.setTimeout(() => setAppliedQuery(queryInput.trim()), 260);
     return () => clearTimeout(timer);
@@ -178,6 +203,18 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
 
   // Daily chart geometry (Stacked & Iceberg)
   const daily = data?.dailySeries || [];
+  const dailyTotals = useMemo(
+    () =>
+      daily.slice(-24).map(
+        (d) => d.inputTokens + d.cacheReadTokens + (d.cacheWriteTokens || 0) + d.outputTokens,
+      ),
+    [daily],
+  );
+  const recentHeatmapActivity = useMemo(
+    () => heatmapCells.filter((c) => !c.future).slice(-20).map((c) => c.calls),
+    [heatmapCells],
+  );
+
   const maxDayTok = Math.max(
     1000,
     ...daily.map((d) => d.inputTokens + d.cacheReadTokens + (d.cacheWriteTokens || 0) + d.outputTokens),
@@ -240,15 +277,13 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       <div class="hp-stack">
         <div class="hp-overview-bar">
           <div class="hp-seg-group">
-            <button
-              type="button"
-              class="hp-seg-btn"
-              onClick={() => setViewMode('overview')}
-            >
-              {t('overview.view.overview')}
+            <button type="button" class="hp-seg-btn" onClick={() => setViewMode('overview')}>
+              <IconGrid size={14} />
+              <span>{t('overview.view.overview')}</span>
             </button>
             <button type="button" class="hp-seg-btn active" onClick={() => setViewMode('requests')}>
-              {t('overview.view.requests')}
+              <IconList size={14} />
+              <span>{t('overview.view.requests')}</span>
             </button>
           </div>
         </div>
@@ -259,51 +294,43 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
 
   return (
     <div class="hp-stack">
+      {/* Unified Single-Row Control Strip */}
       <div class="hp-overview-bar">
-        <div class="hp-seg-group">
-          <button
-            type="button"
-            class="hp-seg-btn active"
-            onClick={() => setViewMode('overview')}
-          >
-            {t('overview.view.overview')}
-          </button>
-          <button
-            type="button"
-            class="hp-seg-btn"
-            onClick={() => setViewMode('requests')}
-          >
-            {t('overview.view.requests')}
-          </button>
-        </div>
-      </div>
-
-      {/* Range & Sync Toolbar */}
-      <div class="hp-overview-bar">
-        <div class="hp-seg-group">
-          {(
-            [
-              ['today', t('range.today')],
-              ['7d', t('range.7d')],
-              ['30d', t('range.30d')],
-              ['all', t('range.all')],
-            ] as Array<[RangeKey, string]>
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              class={`hp-seg-btn ${range === key && !filterDate ? 'active' : ''}`}
-              onClick={() => {
-                setFilterDate(null);
-                setRange(key);
-              }}
-            >
-              {label}
+        <div class="hp-overview-left">
+          <div class="hp-seg-group">
+            <button type="button" class="hp-seg-btn active" onClick={() => setViewMode('overview')}>
+              <IconGrid size={14} />
+              <span>{t('overview.view.overview')}</span>
             </button>
-          ))}
-        </div>
+            <button type="button" class="hp-seg-btn" onClick={() => setViewMode('requests')}>
+              <IconList size={14} />
+              <span>{t('overview.view.requests')}</span>
+            </button>
+          </div>
 
-        <div class="hp-toolbar-inline">
+          <div class="hp-seg-group">
+            {(
+              [
+                ['today', t('range.today')],
+                ['7d', t('range.7d')],
+                ['30d', t('range.30d')],
+                ['all', t('range.all')],
+              ] as Array<[RangeKey, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                class={`hp-seg-btn ${range === key && !filterDate ? 'active' : ''}`}
+                onClick={() => {
+                  setFilterDate(null);
+                  setRange(key);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           {(data?.sourceCounts?.cli || 0) > 0 && (
             <div class="hp-seg-group" aria-label={t('overview.filterBySource')}>
               {(
@@ -329,16 +356,20 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
               ))}
             </div>
           )}
+        </div>
+
+        <div class="hp-toolbar-inline">
           {data?.syncStats && (
-            <span class="hp-dim hp-mono" style={{ fontSize: '11px' }}>
+            <span class="hp-sync-meta">
               {t('overview.syncStats', {
                 scanned: data.syncStats.scanned,
                 ms: data.syncStats.durationMs,
               })}
             </span>
           )}
-          <button type="button" class="hp-btn" onClick={() => void fetchOverview()} disabled={loading}>
-            {loading ? t('overview.syncing') : t('overview.refresh')}
+          <button type="button" class="hp-btn-primary" onClick={() => void fetchOverview()} disabled={loading}>
+            <IconRefresh size={14} class={loading ? 'hp-spin' : ''} />
+            <span>{loading ? t('overview.syncing') : t('overview.refresh')}</span>
           </button>
         </div>
       </div>
@@ -346,7 +377,9 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       {/* Active cross-filters banner */}
       {hasFilters && (
         <div class="hp-active-filters">
-          <span class="hp-dim" style={{ fontSize: '11.5px' }}>{t('overview.activeFilters')}</span>
+          <span class="hp-dim" style={{ fontSize: '12px', fontWeight: 500 }}>
+            {t('overview.activeFilters')}
+          </span>
           {filterDate && (
             <button type="button" class="hp-mini-pill accent" onClick={() => setFilterDate(null)}>
               {t('overview.filter.date', { value: filterDate })}
@@ -373,177 +406,294 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
             </button>
           )}
           {appliedQuery && (
-            <button type="button" class="hp-mini-pill accent" onClick={() => { setQueryInput(''); setAppliedQuery(''); }}>
+            <button
+              type="button"
+              class="hp-mini-pill accent"
+              onClick={() => {
+                setQueryInput('');
+                setAppliedQuery('');
+              }}
+            >
               {t('overview.filter.query', { value: appliedQuery })}
             </button>
           )}
-          <button type="button" class="hp-mini-pill" onClick={clearAllFilters}>
+          <button type="button" class="hp-btn-ghost" onClick={clearAllFilters}>
             {t('overview.clearAll')}
           </button>
         </div>
       )}
 
-      {error && <div class="hp-alert">{t('overview.error', { error })}</div>}
+      {error && (
+        <div class="hp-alert">
+          <IconAlert size={15} />
+          <span>{t('overview.error', { error })}</span>
+        </div>
+      )}
 
-      {/* Account Quota & Burn Rate Strip (shown only when LS quota RPC is available) */}
+      {/* Account Quota & Burn Rate Strip */}
       {quota?.available && quota.groups.length > 0 && (
         <section class="hp-card">
-          <div class="hp-card-head">
-            <h2>{t('quota.title')}</h2>
+          <div class="hp-card-head hp-wrap">
+            <div class="hp-card-title-group">
+              <span class="hp-icon-tile sm tone-accent">
+                <IconGauge size={14} />
+              </span>
+              <h2>{t('quota.title')}</h2>
+            </div>
             <div class="hp-toolbar-inline">
               <button
                 type="button"
-                class={`hp-mini-pill ${showQuotaCycle ? 'accent' : ''}`}
+                class={`hp-btn-ghost ${showQuotaCycle ? 'active' : ''}`}
                 onClick={() => setShowQuotaCycle((v) => !v)}
               >
-                {t('quota.cycle.toggle')}
+                <IconCalendar size={14} />
+                <span>{t('quota.cycle.toggle')}</span>
               </button>
-              <button type="button" class="hp-mini-pill" onClick={() => void fetchQuota(true)}>
-                {t('quota.refresh')}
+              <button type="button" class="hp-btn-ghost" onClick={() => void fetchQuota(true)}>
+                <IconRefresh size={14} />
+                <span>{t('quota.refresh')}</span>
               </button>
             </div>
           </div>
-          <div class="hp-kpi-grid">
-            {quota.groups.map((grp) => (
-              <div key={grp.id} class="hp-kpi-card">
-                <span class="hp-kpi-label">{grp.name}</span>
-                {(['5h', 'weekly'] as const).map((wk) => {
-                  const win = grp.windows?.[wk];
-                  if (!win || !win.available) return null;
-                  const pct =
-                    typeof win.remaining === 'number' ? Math.round(win.remaining * 1000) / 10 : null;
-                  const cal = win.calibration;
-                  const proj = win.projection;
-                  const pace = proj?.pace || null;
-                  const tone =
-                    pace === 'depleted' || pace === 'runs_out_early' || (pct !== null && pct <= 15)
+
+          <div class="hp-quota-grid">
+            {quota.groups.map((grp) => {
+              const brand = detectQuotaBrand(grp.name);
+              return (
+                <div key={grp.id} class="hp-quota-group">
+                  <div class="hp-quota-group-head">
+                    <span class="hp-quota-group-name">
+                      <span
+                        class="hp-swatch-dot"
+                        style={{
+                          background:
+                            brand === 'gemini'
+                              ? 'var(--hp-quota-gemini-b)'
+                              : brand === 'claude'
+                                ? 'var(--hp-quota-claude-b)'
+                                : 'var(--hp-accent)',
+                        }}
+                      />
+                      <span>{grp.name}</span>
+                    </span>
+                  </div>
+
+                  {(['5h', 'weekly'] as const).map((wk) => {
+                    const win = grp.windows?.[wk];
+                    if (!win || !win.available) return null;
+                    const pct =
+                      typeof win.remaining === 'number' ? Math.round(win.remaining * 1000) / 10 : null;
+                    const cal = win.calibration;
+                    const proj = win.projection;
+                    const pace = proj?.pace || null;
+                    const isCritical =
+                      pace === 'depleted' || pace === 'runs_out_early' || (pct !== null && pct <= 15);
+                    const isTight = pace === 'tight' || (pct !== null && pct <= 35);
+                    const tone = isCritical
                       ? 'var(--hp-err)'
-                      : pace === 'tight' || (pct !== null && pct <= 35)
+                      : isTight
                         ? 'var(--hp-warn)'
-                        : 'var(--hp-ok)';
-                  const paceToneClass =
-                    pace === 'depleted' || pace === 'runs_out_early'
-                      ? 'tone-err'
-                      : pace === 'tight'
-                        ? 'tone-warn'
-                        : 'tone-ok';
-                  const paceLabel =
-                    pace === 'depleted'
-                      ? t('quota.pace.depleted')
-                      : pace === 'runs_out_early'
-                        ? t('quota.pace.runsOutEarly')
+                        : brand === 'gemini'
+                          ? 'var(--hp-quota-gemini-ink)'
+                          : brand === 'claude'
+                            ? 'var(--hp-quota-claude-ink)'
+                            : 'var(--hp-ok-ink)';
+                    const paceToneClass =
+                      pace === 'depleted' || pace === 'runs_out_early'
+                        ? 'tone-err'
                         : pace === 'tight'
-                          ? t('quota.pace.tight')
-                          : pace === 'comfortable'
-                            ? t('quota.pace.comfortable')
-                            : null;
-                  const projectedBurnPct =
-                    pct !== null && proj && proj.projectedBurnPct > 0
-                      ? Math.min(pct, proj.projectedBurnPct)
-                      : 0;
-                  const safePct = pct !== null ? Math.max(0, pct - projectedBurnPct) : 0;
-                  const barTitle =
-                    pct !== null && proj?.projectedRemainingPct !== null && proj?.projectedRemainingPct !== undefined
-                      ? t('quota.forecastTooltip', {
-                          remaining: pct,
-                          projected: proj.projectedRemainingPct,
-                          burn: projectedBurnPct,
-                        })
-                      : undefined;
-                  return (
-                    <div key={wk} style={{ marginTop: '6px' }}>
-                      <div class="hp-rank-top" style={{ fontSize: '11.5px' }}>
-                        <span class="hp-quota-win-label">
-                          {wk === '5h' ? t('quota.window.5h') : t('quota.window.weekly')}
-                          {paceLabel && (
-                            <span class={`hp-pill hp-pace-pill ${paceToneClass}`}>{paceLabel}</span>
+                          ? 'tone-warn'
+                          : 'tone-ok';
+                    const paceLabel =
+                      pace === 'depleted'
+                        ? t('quota.pace.depleted')
+                        : pace === 'runs_out_early'
+                          ? t('quota.pace.runsOutEarly')
+                          : pace === 'tight'
+                            ? t('quota.pace.tight')
+                            : pace === 'comfortable'
+                              ? t('quota.pace.comfortable')
+                              : null;
+                    const projectedBurnPct =
+                      pct !== null && proj && proj.projectedBurnPct > 0
+                        ? Math.min(pct, proj.projectedBurnPct)
+                        : 0;
+                    const safePct = pct !== null ? Math.max(0, pct - projectedBurnPct) : 0;
+                    const barTitle =
+                      pct !== null && proj?.projectedRemainingPct !== null && proj?.projectedRemainingPct !== undefined
+                        ? t('quota.forecastTooltip', {
+                            remaining: pct,
+                            projected: proj.projectedRemainingPct,
+                            burn: projectedBurnPct,
+                          })
+                        : undefined;
+                    const useBrandGradient = !isCritical && !isTight && brand !== null;
+
+                    return (
+                      <div key={wk} class="hp-quota-win">
+                        <div class="hp-quota-win-top">
+                          <span class="hp-quota-win-label">
+                            <span>{wk === '5h' ? t('quota.window.5h') : t('quota.window.weekly')}</span>
+                            {paceLabel && <span class={`hp-pill ${paceToneClass}`}>{paceLabel}</span>}
+                          </span>
+                          <span class="hp-quota-pct" style={{ color: tone }}>
+                            {pct !== null ? t('quota.percentLeft', { pct }) : t('quota.na')}
+                          </span>
+                        </div>
+                        <div class="hp-quota-track" title={barTitle}>
+                          {safePct > 0 && (
+                            <span
+                              class={`hp-quota-solid ${useBrandGradient ? `brand-${brand}` : ''}`}
+                              style={{
+                                width: `${Math.max(1.5, safePct)}%`,
+                                ...(useBrandGradient ? {} : { background: tone }),
+                              }}
+                            />
                           )}
-                        </span>
-                        <span class="hp-mono" style={{ color: tone }}>
-                          {pct !== null ? t('quota.percentLeft', { pct }) : t('quota.na')}
-                        </span>
+                          {projectedBurnPct > 0 && (
+                            <span
+                              class={`hp-quota-hatched ${paceToneClass}`}
+                              style={{ width: `${Math.max(1.5, projectedBurnPct)}%` }}
+                            />
+                          )}
+                        </div>
+                        <div class="hp-quota-meta">
+                          {cal?.calibrated && cal.estimatedFullTokens
+                            ? `≈${fmtTokens(cal.remainingTokens || 0)} / ${fmtTokens(cal.estimatedFullTokens)}`
+                            : win.resetAt
+                              ? t('quota.resets', {
+                                  time: new Date(win.resetAt).toLocaleTimeString(locale, {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  }),
+                                })
+                              : t('quota.calibrating')}
+                          {cal?.burnRatePctPerHour ? ` · ${cal.burnRatePctPerHour}%/h` : ''}
+                          {cal?.etaDepletionMs && cal.depletesBeforeReset
+                            ? t('quota.eta', { duration: fmtMs(cal.etaDepletionMs) })
+                            : ''}
+                        </div>
                       </div>
-                      <div class="hp-quota-track" title={barTitle}>
-                        {safePct > 0 && (
-                          <span
-                            class="hp-quota-solid"
-                            style={{ width: `${Math.max(1.5, safePct)}%`, background: tone }}
-                          />
-                        )}
-                        {projectedBurnPct > 0 && (
-                          <span
-                            class={`hp-quota-hatched ${paceToneClass}`}
-                            style={{ width: `${Math.max(1.5, projectedBurnPct)}%` }}
-                          />
-                        )}
-                      </div>
-                      <div class="hp-dim hp-mono" style={{ fontSize: '10.5px', marginTop: '2px' }}>
-                        {cal?.calibrated && cal.estimatedFullTokens
-                          ? `≈${fmtTokens(cal.remainingTokens || 0)} / ${fmtTokens(cal.estimatedFullTokens)}`
-                          : win.resetAt
-                            ? t('quota.resets', {
-                                time: new Date(win.resetAt).toLocaleTimeString(locale, {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                }),
-                              })
-                            : t('quota.calibrating')}
-                        {cal?.burnRatePctPerHour ? ` · ${cal.burnRatePctPerHour}%/h` : ''}
-                        {cal?.etaDepletionMs && cal.depletesBeforeReset
-                          ? t('quota.eta', { duration: fmtMs(cal.etaDepletionMs) })
-                          : ''}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
+                    );
+                  })}
+                </div>
+              );
+            })}
           </div>
           {showQuotaCycle && <QuotaCyclePanel transport={transport} quota={quota} />}
         </section>
       )}
 
-      {/* KPI Cards */}
+      {/* Hero KPI Cards (3x2 Unslop Layout: Icon Tile + 30px Number + Micro-Visual) */}
       {kpi && (
         <div class="hp-kpi-grid">
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('kpi.totalTokens')}</span>
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile tone-accent">
+                  <IconTokens size={15} />
+                </span>
+                <span class="hp-kpi-label">{t('kpi.totalTokens')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val">{fmtTokens(kpi.totalTokens)}</strong>
             <span class="hp-kpi-sub">
               {t('kpi.inOut', { input: fmtTokens(kpi.inputTokens), output: fmtTokens(kpi.outputTokens) })}
             </span>
+            {dailyTotals.length >= 2 && (
+              <div class="hp-kpi-viz">
+                <TickBarChart values={dailyTotals} color="var(--hp-accent-bright)" height={30} label={t('kpi.totalTokens')} />
+              </div>
+            )}
           </div>
+
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('kpi.cacheHitRate')}</span>
-            <strong class="hp-kpi-val hp-val-ok">{kpi.cacheHitRate !== null ? `${kpi.cacheHitRate}%` : '—'}</strong>
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile tone-ok">
+                  <IconZap size={15} />
+                </span>
+                <span class="hp-kpi-label">{t('kpi.cacheHitRate')}</span>
+              </div>
+              {kpi.cacheHitRate !== null && (
+                <span
+                  class={`hp-pill ${
+                    kpi.cacheHitRate >= 60 ? 'tone-ok' : kpi.cacheHitRate >= 25 ? 'tone-warn' : 'tone-err'
+                  }`}
+                >
+                  {kpi.cacheHitRate >= 60 ? 'Hot' : kpi.cacheHitRate >= 25 ? 'Warm' : 'Cold'}
+                </span>
+              )}
+            </div>
+            <strong class="hp-kpi-val hp-val-ok">
+              {kpi.cacheHitRate !== null ? `${kpi.cacheHitRate}%` : '—'}
+            </strong>
             <span class="hp-kpi-sub">{t('kpi.saved', { tokens: fmtTokens(kpi.cacheSavedTokens) })}</span>
+            {kpi.cacheHitRate !== null && (
+              <div class="hp-kpi-viz">
+                <SegmentedBar value={kpi.cacheHitRate} color="var(--hp-ok)" segments={22} label={t('kpi.cacheHitRate')} />
+              </div>
+            )}
           </div>
+
           <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('kpi.sessionsTurns')}</span>
-            <strong class="hp-kpi-val">{kpi.sessions}</strong>
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile tone-info">
+                  <IconMessage size={15} />
+                </span>
+                <span class="hp-kpi-label">{t('kpi.sessionsTurns')}</span>
+              </div>
+            </div>
+            <strong class="hp-kpi-val">{kpi.sessions.toLocaleString(locale)}</strong>
             <span class="hp-kpi-sub">{t('kpi.sessionsSub', { turns: kpi.turns, calls: kpi.calls })}</span>
+            {recentHeatmapActivity.some((v) => v > 0) && (
+              <div class="hp-kpi-viz">
+                <DotMatrixChart values={recentHeatmapActivity} color="var(--hp-info)" rows={4} label={t('kpi.sessionsTurns')} />
+              </div>
+            )}
           </div>
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('kpi.toolExecutions')}</span>
+
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile tone-purple">
+                  <IconWrench size={15} />
+                </span>
+                <span class="hp-kpi-label">{t('kpi.toolExecutions')}</span>
+              </div>
+              {kpi.errors > 0 && <span class="hp-pill tone-err">{kpi.errors} err</span>}
+            </div>
             <strong class="hp-kpi-val">{kpi.toolCalls.toLocaleString(locale)}</strong>
             <span class="hp-kpi-sub">
               {t('kpi.toolExecutionsSub', { checkpoints: kpi.checkpoints, errors: kpi.errors })}
             </span>
           </div>
-          <div class="hp-kpi-card">
-            <span class="hp-kpi-label">{t('kpi.activeDuration')}</span>
+
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile tone-gold">
+                  <IconClock size={15} />
+                </span>
+                <span class="hp-kpi-label">{t('kpi.activeDuration')}</span>
+              </div>
+            </div>
             <strong class="hp-kpi-val">{fmtMs(kpi.activeMs)}</strong>
             <span class="hp-kpi-sub">{t('kpi.activeDurationSub')}</span>
           </div>
-          <div class="hp-kpi-card">
-            <div class="hp-card-head" style={{ marginBottom: '2px' }}>
-              <span class="hp-kpi-label">{t('kpi.apiRefValue')}</span>
-              <button
-                type="button"
-                class="hp-mini-pill"
-                onClick={() => setShowPricingModal(true)}
-              >
-                {t('pricing.open')}
+
+          <div class="hp-kpi-card compact">
+            <div class="hp-kpi-top">
+              <div class="hp-kpi-title">
+                <span class="hp-icon-tile tone-gold">
+                  <IconDollar size={15} />
+                </span>
+                <span class="hp-kpi-label">{t('kpi.apiRefValue')}</span>
+              </div>
+              <button type="button" class="hp-btn-ghost" onClick={() => setShowPricingModal(true)}>
+                <IconSliders size={13} />
+                <span>{t('pricing.open')}</span>
               </button>
             </div>
             <strong
@@ -568,11 +718,14 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </div>
       )}
 
-      {/* Visual Trends Row: Daily Stacked/Iceberg Bars + Heatmap */}
+      {/* Visual Trends Row: Daily Stacked/Iceberg Bars + Heatmap & Token Mix */}
       <div class="hp-grid">
         <section class="hp-card">
           <div class="hp-card-head hp-wrap">
-            <h2>{t('daily.title', { days: daily.length })}</h2>
+            <div class="hp-card-title-group">
+              <IconActivity size={16} />
+              <h2>{t('daily.title', { days: daily.length })}</h2>
+            </div>
             <div class="hp-toolbar-inline">
               <div class="hp-seg-group">
                 <button
@@ -590,40 +743,51 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   {t('daily.mode.iceberg')}
                 </button>
               </div>
-              <div class="hp-legend">
-                <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-user)' }} />{t('daily.legend.cache')}</span>
-                <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-tools)' }} />{t('daily.legend.input')}</span>
-                <span class="hp-legend-item"><span class="hp-swatch" style={{ background: 'var(--prism-thinking)' }} />{t('daily.legend.output')}</span>
-              </div>
             </div>
           </div>
+
+          <div class="hp-legend">
+            <span class="hp-legend-item">
+              <span class="hp-swatch" style={{ background: 'var(--prism-user)' }} />
+              {t('daily.legend.cache')}
+            </span>
+            <span class="hp-legend-item">
+              <span class="hp-swatch" style={{ background: 'var(--prism-tools)' }} />
+              {t('daily.legend.input')}
+            </span>
+            <span class="hp-legend-item">
+              <span class="hp-swatch" style={{ background: 'var(--prism-thinking)' }} />
+              {t('daily.legend.output')}
+            </span>
+          </div>
+
           {daily.length === 0 ? (
             <p class="hp-empty">{t('daily.empty')}</p>
           ) : dailyChartMode === 'iceberg' ? (
             <div class="hp-chart-wrap">
-              <svg viewBox="0 0 520 156" class="hp-svg-chart" role="img" aria-label={t('daily.icebergAria')}>
-                <line x1="44" y1="14" x2="510" y2="14" stroke="var(--hp-border)" stroke-dasharray="2 3" />
-                <text x="39" y="17.5" text-anchor="end" class="hp-axis-text">
+              <svg viewBox="0 0 520 160" class="hp-svg-chart" role="img" aria-label={t('daily.icebergAria')}>
+                <line x1="48" y1="14" x2="512" y2="14" stroke="var(--hp-chart-grid)" stroke-dasharray="2 3" />
+                <text x="42" y="18" text-anchor="end" class="hp-axis-text">
                   +{fmtTokens(maxAboveTok)}
                 </text>
-                <line x1="44" y1={icebergWaterY} x2="510" y2={icebergWaterY} stroke="var(--hp-fg-dim)" stroke-width="1" />
-                <text x="39" y={icebergWaterY + 3.5} text-anchor="end" class="hp-axis-text">
+                <line x1="48" y1={icebergWaterY} x2="512" y2={icebergWaterY} stroke="var(--hp-border-strong)" stroke-width="1" />
+                <text x="42" y={icebergWaterY + 4} text-anchor="end" class="hp-axis-text">
                   0
                 </text>
-                <line x1="44" y1="130" x2="510" y2="130" stroke="var(--hp-border)" stroke-dasharray="2 3" />
-                <text x="39" y="133.5" text-anchor="end" class="hp-axis-text">
+                <line x1="48" y1="132" x2="512" y2="132" stroke="var(--hp-chart-grid)" stroke-dasharray="2 3" />
+                <text x="42" y="136" text-anchor="end" class="hp-axis-text">
                   -{fmtTokens(maxBelowTok)}
                 </text>
-                <text x="508" y="24" text-anchor="end" class="hp-axis-text">
+                <text x="510" y="25" text-anchor="end" class="hp-axis-text">
                   {t('daily.iceberg.above')}
                 </text>
-                <text x="508" y="126" text-anchor="end" class="hp-axis-text">
+                <text x="510" y="128" text-anchor="end" class="hp-axis-text">
                   {t('daily.iceberg.below')}
                 </text>
                 {daily.map((d, idx) => {
-                  const step = 464 / Math.max(1, daily.length);
-                  const bw = Math.max(4, Math.min(26, step * 0.72));
-                  const x = 46 + idx * step + (step - bw) / 2;
+                  const step = 460 / Math.max(1, daily.length);
+                  const bw = Math.max(4, Math.min(24, step * 0.68));
+                  const x = 50 + idx * step + (step - bw) / 2;
                   const freshIn = d.inputTokens + (d.cacheWriteTokens || 0);
                   const hIn = (freshIn / maxAboveTok) * icebergAboveH;
                   const hOut = (d.outputTokens / maxAboveTok) * icebergAboveH;
@@ -631,8 +795,12 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   const yIn = icebergWaterY - hIn;
                   const yOut = yIn - hOut;
                   const isSel = filterDate === d.date;
+                  const stepIdx = Math.max(1, Math.ceil(daily.length / 6));
                   const showLabel =
-                    daily.length <= 10 || idx === 0 || idx === daily.length - 1 || idx % Math.ceil(daily.length / 6) === 0;
+                    daily.length <= 10 ||
+                    idx === 0 ||
+                    idx === daily.length - 1 ||
+                    (idx % stepIdx === 0 && daily.length - 1 - idx >= Math.ceil(stepIdx * 0.65));
 
                   return (
                     <g
@@ -649,33 +817,33 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                           output: fmtTokens(d.outputTokens),
                         })}
                       </title>
-                      {hIn > 0 && <rect x={x} y={yIn} width={bw} height={hIn} fill="var(--prism-tools)" opacity={isSel ? 1 : 0.88} />}
-                      {hOut > 0 && <rect x={x} y={yOut} width={bw} height={hOut} rx={1.5} fill="var(--prism-thinking)" opacity={isSel ? 1 : 0.92} />}
+                      {hIn > 0 && <rect x={x} y={yIn} width={bw} height={hIn} rx="1.5" fill="var(--prism-tools)" opacity={isSel ? 1 : 0.88} />}
+                      {hOut > 0 && <rect x={x} y={yOut} width={bw} height={hOut} rx="2" fill="var(--prism-thinking)" opacity={isSel ? 1 : 0.94} />}
                       {hCache > 0 && (
                         <rect
                           x={x}
-                          y={icebergWaterY + 1}
+                          y={icebergWaterY + 1.5}
                           width={bw}
-                          height={Math.max(1, hCache - 1)}
-                          rx={1.5}
+                          height={Math.max(1.5, hCache - 1.5)}
+                          rx="2"
                           fill="var(--prism-user)"
                           opacity={isSel ? 1 : 0.82}
                         />
                       )}
                       {isSel && (
                         <rect
-                          x={x - 1}
-                          y={yOut - 1}
-                          width={bw + 2}
-                          height={hOut + hIn + hCache + 2}
+                          x={x - 1.5}
+                          y={yOut - 1.5}
+                          width={bw + 3}
+                          height={hOut + hIn + hCache + 3}
                           fill="none"
                           stroke="var(--hp-fg)"
-                          stroke-width="1.2"
-                          rx="2"
+                          stroke-width="1.4"
+                          rx="3"
                         />
                       )}
                       {showLabel && (
-                        <text x={x + bw / 2} y={146} text-anchor="middle" class="hp-axis-text">
+                        <text x={x + bw / 2} y={151} text-anchor="middle" class="hp-axis-text">
                           {d.date.slice(5)}
                         </text>
                       )}
@@ -686,32 +854,36 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
             </div>
           ) : (
             <div class="hp-chart-wrap">
-              <svg viewBox="0 0 520 156" class="hp-svg-chart" role="img" aria-label={t('daily.aria')}>
+              <svg viewBox="0 0 520 160" class="hp-svg-chart" role="img" aria-label={t('daily.aria')}>
                 {[0, 0.5, 1].map((f) => {
-                  const y = 14 + (1 - f) * 116;
+                  const y = 14 + (1 - f) * 118;
                   return (
                     <g key={f}>
-                      <line x1="40" y1={y} x2="510" y2={y} stroke="var(--hp-border)" stroke-dasharray="2 3" />
-                      <text x="35" y={y + 3.5} text-anchor="end" class="hp-axis-text">
+                      <line x1="44" y1={y} x2="512" y2={y} stroke="var(--hp-chart-grid)" stroke-dasharray="2 3" />
+                      <text x="38" y={y + 4} text-anchor="end" class="hp-axis-text">
                         {fmtTokens(maxDayTok * f)}
                       </text>
                     </g>
                   );
                 })}
                 {daily.map((d, idx) => {
-                  const step = 468 / Math.max(1, daily.length);
-                  const bw = Math.max(4, Math.min(26, step * 0.72));
-                  const x = 42 + idx * step + (step - bw) / 2;
+                  const step = 464 / Math.max(1, daily.length);
+                  const bw = Math.max(4, Math.min(24, step * 0.68));
+                  const x = 46 + idx * step + (step - bw) / 2;
                   const freshIn = d.inputTokens + (d.cacheWriteTokens || 0);
-                  const hCache = (d.cacheReadTokens / maxDayTok) * 116;
-                  const hIn = (freshIn / maxDayTok) * 116;
-                  const hOut = (d.outputTokens / maxDayTok) * 116;
-                  const yCache = 130 - hCache;
+                  const hCache = (d.cacheReadTokens / maxDayTok) * 118;
+                  const hIn = (freshIn / maxDayTok) * 118;
+                  const hOut = (d.outputTokens / maxDayTok) * 118;
+                  const yCache = 132 - hCache;
                   const yIn = yCache - hIn;
                   const yOut = yIn - hOut;
                   const isSel = filterDate === d.date;
+                  const stepIdx = Math.max(1, Math.ceil(daily.length / 6));
                   const showLabel =
-                    daily.length <= 10 || idx === 0 || idx === daily.length - 1 || idx % Math.ceil(daily.length / 6) === 0;
+                    daily.length <= 10 ||
+                    idx === 0 ||
+                    idx === daily.length - 1 ||
+                    (idx % stepIdx === 0 && daily.length - 1 - idx >= Math.ceil(stepIdx * 0.65));
 
                   return (
                     <g
@@ -728,12 +900,23 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                           output: fmtTokens(d.outputTokens),
                         })}
                       </title>
-                      {hCache > 0 && <rect x={x} y={yCache} width={bw} height={hCache} fill="var(--prism-user)" opacity={isSel ? 1 : 0.85} />}
-                      {hIn > 0 && <rect x={x} y={yIn} width={bw} height={hIn} fill="var(--prism-tools)" opacity={isSel ? 1 : 0.85} />}
-                      {hOut > 0 && <rect x={x} y={yOut} width={bw} height={hOut} fill="var(--prism-thinking)" opacity={isSel ? 1 : 0.9} />}
-                      {isSel && <rect x={x - 1} y={yOut - 1} width={bw + 2} height={hCache + hIn + hOut + 2} fill="none" stroke="var(--hp-fg)" stroke-width="1.2" />}
+                      {hCache > 0 && <rect x={x} y={yCache} width={bw} height={hCache} rx="1.5" fill="var(--prism-user)" opacity={isSel ? 1 : 0.86} />}
+                      {hIn > 0 && <rect x={x} y={yIn} width={bw} height={hIn} rx="1.5" fill="var(--prism-tools)" opacity={isSel ? 1 : 0.88} />}
+                      {hOut > 0 && <rect x={x} y={yOut} width={bw} height={hOut} rx="2" fill="var(--prism-thinking)" opacity={isSel ? 1 : 0.94} />}
+                      {isSel && (
+                        <rect
+                          x={x - 1.5}
+                          y={yOut - 1.5}
+                          width={bw + 3}
+                          height={hCache + hIn + hOut + 3}
+                          fill="none"
+                          stroke="var(--hp-fg)"
+                          stroke-width="1.4"
+                          rx="3"
+                        />
+                      )}
                       {showLabel && (
-                        <text x={x + bw / 2} y={146} text-anchor="middle" class="hp-axis-text">
+                        <text x={x + bw / 2} y={151} text-anchor="middle" class="hp-axis-text">
                           {d.date.slice(5)}
                         </text>
                       )}
@@ -745,11 +928,16 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
           )}
         </section>
 
-        {/* Activity Heatmap (16 weeks) */}
+        {/* Activity Heatmap (16 weeks) + Token Mix Donut */}
         <section class="hp-card">
-          <div class="hp-card-head">
-            <h2>{t('heatmap.title')}</h2>
-            <span class="hp-dim" style={{ fontSize: '11px' }}>{t('heatmap.hint')}</span>
+          <div class="hp-card-head hp-wrap">
+            <div class="hp-card-title-group">
+              <IconCalendar size={16} />
+              <h2>{t('heatmap.title')}</h2>
+            </div>
+            <span class="hp-dim" style={{ fontSize: '12px' }}>
+              {t('heatmap.hint')}
+            </span>
           </div>
           <div class="hp-heatmap-grid">
             {heatmapCells.map((cell) => (
@@ -768,36 +956,40 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
             ))}
           </div>
 
-          {/* Compact Token Mix Donut + Model Distribution */}
           <div class="hp-mix-row">
-            <svg width="78" height="78" viewBox="0 0 80 80" class="hp-donut" aria-label={t('donut.aria')}>
+            <svg width="90" height="90" viewBox="0 0 92 92" class="hp-donut" aria-label={t('donut.aria')}>
+              <circle cx="46" cy="46" r="34" fill="none" stroke="var(--hp-chart-slot)" stroke-width="9" />
               {(() => {
-                const r = 28;
+                const r = 34;
                 const circ = 2 * Math.PI * r;
                 let offset = 0;
                 return donutSegments.map((seg) => {
                   const len = (seg.value / donutTotal) * circ;
-                  const dash = `${len.toFixed(2)} ${(circ - len).toFixed(2)}`;
+                  const dash = `${Math.max(0, len - 2).toFixed(2)} ${(circ - Math.max(0, len - 2)).toFixed(2)}`;
                   const el = (
                     <circle
                       key={seg.label}
-                      cx="40"
-                      cy="40"
+                      cx="46"
+                      cy="46"
                       r={r}
                       fill="none"
                       stroke={seg.color}
-                      stroke-width="10"
+                      stroke-width="9"
+                      stroke-linecap="round"
                       stroke-dasharray={dash}
                       stroke-dashoffset={(-offset).toFixed(2)}
-                      transform="rotate(-90 40 40)"
+                      transform="rotate(-90 46 46)"
                     />
                   );
                   offset += len;
                   return el;
                 });
               })()}
-              <text x="40" y="43" text-anchor="middle" class="hp-donut-label">
+              <text x="46" y="47" text-anchor="middle" class="hp-donut-label">
                 {kpi?.cacheHitRate ?? 0}%
+              </text>
+              <text x="46" y="59" text-anchor="middle" class="hp-donut-sub">
+                cache
               </text>
             </svg>
             <div class="hp-model-dist">
@@ -808,13 +1000,13 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   <div key={m.model} class="hp-model-row">
                     <div class="hp-rank-top">
                       <span class="hp-model-dd">
-                        <span class="hp-elem-badge" style={{ borderColor: m.color, color: m.color }}>
+                        <span class="hp-elem-badge" style={{ color: m.color }}>
                           {m.symbol}
                         </span>
                         <span class="hp-rank-label">{m.displayName}</span>
                       </span>
-                      <span class="hp-mono hp-dim">
-                        {fmtTokens(mTok)} ({pct}%)
+                      <span class="hp-mono hp-dim" style={{ fontSize: '12px' }}>
+                        {fmtTokens(mTok)} · {pct}%
                       </span>
                     </div>
                     <div class="hp-bar-bg">
@@ -832,7 +1024,10 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       {punchCard && punchCard.slots.length > 0 && (
         <section class="hp-card">
           <div class="hp-card-head hp-wrap">
-            <h2>{t('punch.title')}</h2>
+            <div class="hp-card-title-group">
+              <IconClock size={16} />
+              <h2>{t('punch.title')}</h2>
+            </div>
             <div class="hp-toolbar-inline">
               {punchCard.peak && (
                 <span class="hp-pill tone-ok">
@@ -855,26 +1050,24 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
             </div>
           </div>
           <div class="hp-chart-wrap">
-            <svg viewBox="0 0 806 116" class="hp-svg-chart hp-punch-svg" role="img" aria-label={t('punch.aria')}>
-              {/* Hour vertical guides every 3 hours */}
+            <svg viewBox="0 0 820 120" class="hp-svg-chart hp-punch-svg" role="img" aria-label={t('punch.aria')}>
               {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((hr) => {
                 const x = 34 + hr * 4 * 8;
                 return (
                   <g key={hr}>
-                    <line x1={x} y1={8} x2={x} y2={98} stroke="var(--hp-border)" stroke-dasharray="2 3" />
-                    <text x={x} y={110} text-anchor="middle" class="hp-axis-text">
+                    <line x1={x} y1={8} x2={x} y2={100} stroke="var(--hp-chart-grid)" stroke-dasharray="2 3" />
+                    <text x={x} y={114} text-anchor="middle" class="hp-axis-text">
                       {String(hr).padStart(2, '0')}
                     </text>
                   </g>
                 );
               })}
 
-              {/* 7 weekday rows x 96 15-minute cells */}
               {weekdayLabels.map((dowLabel, dow) => {
-                const y = 10 + dow * 12.5;
+                const y = 10 + dow * 12.8;
                 return (
                   <g key={dow}>
-                    <text x="28" y={y + 8.2} text-anchor="end" class="hp-axis-text">
+                    <text x="28" y={y + 8.5} text-anchor="end" class="hp-axis-text">
                       {dowLabel}
                     </text>
                     <rect
@@ -882,9 +1075,8 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                       y={y}
                       width={96 * 8}
                       height="9.5"
-                      rx="2"
-                      fill="var(--hp-surface-elev)"
-                      opacity="0.55"
+                      rx="2.5"
+                      fill="var(--hp-chart-slot)"
                     />
                     {Array.from({ length: 96 }, (_, slot) => {
                       const hit = punchSlotMap.get(`${dow}:${slot}`);
@@ -897,7 +1089,7 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                           y={y + 0.5}
                           width="6.6"
                           height="8.5"
-                          rx="1.6"
+                          rx="2"
                           class={`hp-punch-cell lv-${hit.level}`}
                         >
                           <title>
@@ -922,7 +1114,12 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
       {/* Three-Dimensional Cross-Filter Rankings */}
       <div class="hp-stats-grid">
         <section class="hp-card">
-          <h2>{t('rankings.topTools', { count: data?.topTools.length ?? 0 })}</h2>
+          <div class="hp-card-head">
+            <div class="hp-card-title-group">
+              <IconWrench size={15} />
+              <h2>{t('rankings.topTools', { count: data?.topTools.length ?? 0 })}</h2>
+            </div>
+          </div>
           <div class="hp-rank-list">
             {(data?.topTools || []).slice(0, 8).map((tool) => {
               const maxC = data?.topTools[0]?.count || 1;
@@ -936,8 +1133,8 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                 >
                   <div class="hp-rank-top">
                     <span class="hp-rank-label hp-mono">
-                      {tool.kind === 'mcp' && <span class="hp-pill" style={{ marginRight: '5px' }}>MCP</span>}
-                      {tool.name}
+                      {tool.kind === 'mcp' && <span class="hp-pill tone-info">MCP</span>}
+                      <span>{tool.name}</span>
                     </span>
                     <span class="hp-mono hp-dim">{tool.count}</span>
                   </div>
@@ -957,7 +1154,12 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </section>
 
         <section class="hp-card">
-          <h2>{t('rankings.topSkills', { count: data?.topSkills.length ?? 0 })}</h2>
+          <div class="hp-card-head">
+            <div class="hp-card-title-group">
+              <IconSparkles size={15} />
+              <h2>{t('rankings.topSkills', { count: data?.topSkills.length ?? 0 })}</h2>
+            </div>
+          </div>
           <div class="hp-rank-list">
             {(data?.topSkills || []).slice(0, 8).map((sk) => {
               const maxC = data?.topSkills[0]?.count || 1;
@@ -986,7 +1188,12 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </section>
 
         <section class="hp-card">
-          <h2>{t('rankings.topCommands', { count: data?.topCommands.length ?? 0 })}</h2>
+          <div class="hp-card-head">
+            <div class="hp-card-title-group">
+              <IconTerminal size={15} />
+              <h2>{t('rankings.topCommands', { count: data?.topCommands.length ?? 0 })}</h2>
+            </div>
+          </div>
           <div class="hp-rank-list">
             {(data?.topCommands || []).slice(0, 8).map((cmd) => {
               const maxC = data?.topCommands[0]?.count || 1;
@@ -1013,18 +1220,24 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </section>
       </div>
 
-      {/* Session Card Wall */}
+      {/* Session Card Wall (Unslop Item Card Reading Order) */}
       <section class="hp-card">
         <div class="hp-card-head hp-wrap">
-          <h2>{t('sessions.title', { count: data?.totalMatchingSessions ?? 0 })}</h2>
+          <div class="hp-card-title-group">
+            <IconMessage size={16} />
+            <h2>{t('sessions.title', { count: data?.totalMatchingSessions ?? 0 })}</h2>
+          </div>
           <div class="hp-toolbar-inline">
-            <input
-              type="search"
-              class="hp-input"
-              placeholder={t('sessions.searchPlaceholder')}
-              value={queryInput}
-              onInput={(e) => setQueryInput((e.target as HTMLInputElement).value)}
-            />
+            <div class="hp-search-wrap compact">
+              <IconSearch size={14} />
+              <input
+                type="search"
+                class="hp-input"
+                placeholder={t('sessions.searchPlaceholder')}
+                value={queryInput}
+                onInput={(e) => setQueryInput((e.target as HTMLInputElement).value)}
+              />
+            </div>
             <select
               class="hp-select"
               aria-label={t('sessions.filterWorkspaceAria')}
@@ -1063,6 +1276,12 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                 s.peakContextPct !== null && s.peakContextPct !== undefined
                   ? Math.min(100, s.peakContextPct)
                   : null;
+              const peakTone =
+                peakPct !== null && peakPct >= 80
+                  ? 'var(--hp-err)'
+                  : peakPct !== null && peakPct >= 60
+                    ? 'var(--hp-warn)'
+                    : 'var(--hp-accent)';
               return (
                 <button
                   key={s.conversationId}
@@ -1070,43 +1289,47 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                   class="hp-conv-card"
                   onClick={() => onSelectSession(s.conversationId)}
                 >
+                  {/* 1. Category / Workspace + Status Pill */}
                   <div class="hp-conv-card-top">
-                    <span class={`hp-dot ${s.retained ? '' : s.status === 'running' ? 'ok' : 'warn'}`} />
-                    <span class="hp-conv-title" title={s.title}>{s.title}</span>
-                    <span class="hp-dim hp-mono" style={{ fontSize: '10.5px', flexShrink: 0 }}>
-                      {fmtRelativeTime(s.lastModifiedMs)}
+                    <span class="hp-conv-workspace">
+                      <span class={`hp-dot ${s.retained ? '' : s.status === 'running' ? 'ok' : 'warn'}`} />
+                      <span>{s.workspaceName}</span>
+                    </span>
+                    <span class="hp-toolbar-inline" style={{ gap: '5px' }}>
+                      {s.source === 'cli' && <span class="hp-pill">CLI</span>}
+                      {s.retained && (
+                        <span class="hp-pill" title={t('sessions.retainedTooltip')}>
+                          {t('sessions.retainedBadge')}
+                        </span>
+                      )}
+                      {s.cacheHitRate !== null && (
+                        <span
+                          class={`hp-pill ${
+                            s.cacheHitRate >= 60 ? 'tone-ok' : s.cacheHitRate >= 25 ? 'tone-warn' : 'tone-err'
+                          }`}
+                        >
+                          {t('sessions.cachePct', { pct: s.cacheHitRate })}
+                        </span>
+                      )}
                     </span>
                   </div>
-                  <div class="hp-conv-meta">
-                    {s.source === 'cli' && <span class="hp-pill">CLI</span>}
-                    {s.retained && (
-                      <span class="hp-pill" title={t('sessions.retainedTooltip')}>
-                        {t('sessions.retainedBadge')}
-                      </span>
-                    )}
-                    <span>{s.workspaceName}</span>
-                    <span>·</span>
-                    <span style={{ color: s.modelColor }}>{s.modelDisplayName}</span>
-                    {s.subagentCount > 0 && (
-                      <span class="hp-pill">{t('sessions.subagents', { count: s.subagentCount })}</span>
-                    )}
+
+                  {/* 2. Title */}
+                  <div class="hp-conv-title" title={s.title}>
+                    {s.title}
                   </div>
-                  <div class="hp-conv-stats hp-mono">
-                    <span>{t('sessions.tokens', { tokens: fmtTokens(s.totalTokens) })}</span>
-                    <span class="hp-val-ok">
-                      {s.cacheHitRate !== null
-                        ? t('sessions.cachePct', { pct: s.cacheHitRate })
-                        : t('sessions.cacheNa')}
+
+                  {/* 3. Hero Token Amount */}
+                  <div class="hp-conv-amount-row">
+                    <span class="hp-conv-amount">{t('sessions.tokens', { tokens: fmtTokens(s.totalTokens) })}</span>
+                    <span class="hp-conv-meta">
+                      <span class="hp-swatch-dot" style={{ background: s.modelColor }} />
+                      <span>{s.modelDisplayName}</span>
                     </span>
-                    <span>{t('sessions.turnsTools', { turns: s.turns, tools: s.toolCalls })}</span>
-                    {peakPct === null && (
-                      <span class="hp-dim">
-                        {t('sessions.peakOnly', { tokens: fmtTokens(s.peakContext) })}
-                      </span>
-                    )}
                   </div>
+
+                  {/* 4. Progress bar */}
                   <div
-                    class="hp-bar-bg"
                     title={
                       peakPct !== null
                         ? t('sessions.peakTooltip', {
@@ -1118,19 +1341,21 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
                           })
                     }
                   >
-                    {peakPct !== null && (
-                      <span
-                        style={{
-                          width: `${Math.max(2, peakPct)}%`,
-                          background:
-                            peakPct >= 80
-                              ? 'var(--hp-err)'
-                              : peakPct >= 60
-                                ? 'var(--hp-warn)'
-                                : 'var(--hp-accent)',
-                        }}
-                      />
+                    {peakPct !== null ? (
+                      <MicroProgressBar value={Math.max(2, peakPct)} color={peakTone} label={s.title} />
+                    ) : (
+                      <div class="hp-bar-bg" />
                     )}
+                  </div>
+
+                  {/* 5. Footer: Time left, turns/tools + subagents right */}
+                  <div class="hp-conv-foot">
+                    <span>{fmtRelativeTime(s.lastModifiedMs)}</span>
+                    <span class="hp-mono">
+                      {t('sessions.turnsTools', { turns: s.turns, tools: s.toolCalls })}
+                      {s.subagentCount > 0 ? ` · ${t('sessions.subagents', { count: s.subagentCount })}` : ''}
+                      {peakPct === null ? ` · ${t('sessions.peakOnly', { tokens: fmtTokens(s.peakContext) })}` : ''}
+                    </span>
                   </div>
                 </button>
               );

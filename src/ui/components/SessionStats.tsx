@@ -2,6 +2,17 @@ import { useState } from 'preact/hooks';
 import { BAND_META, fmtMs, fmtTokens, fmtUsd } from '../format';
 import { useI18n, type TranslationKey } from '../i18n';
 import type { SessionDetailData } from '../types';
+import {
+  IconClock,
+  IconFile,
+  IconGauge,
+  IconLayers,
+  IconShield,
+  IconTerminal,
+  IconTokens,
+  IconUsers,
+} from './Icons';
+import { DotMatrixChart, TickBarChart } from './MicroCharts';
 
 interface SessionStatsProps {
   data: SessionDetailData;
@@ -11,11 +22,11 @@ interface SessionStatsProps {
 const HOST_GROUP_STYLE: Record<string, { labelKey: TranslationKey; color: string }> = {
   systemPrompt: { labelKey: 'hostGroup.systemPrompt', color: 'var(--prism-system)' },
   tools: { labelKey: 'hostGroup.tools', color: 'var(--prism-tools)' },
-  mcpTools: { labelKey: 'hostGroup.mcpTools', color: 'oklch(0.75 0.14 195)' },
+  mcpTools: { labelKey: 'hostGroup.mcpTools', color: 'var(--prism-mcp)' },
   rules: { labelKey: 'hostGroup.rules', color: 'var(--prism-injected)' },
-  skills: { labelKey: 'hostGroup.skills', color: 'oklch(0.78 0.13 130)' },
-  plugins: { labelKey: 'hostGroup.plugins', color: 'oklch(0.76 0.12 245)' },
-  subagents: { labelKey: 'hostGroup.subagents', color: 'oklch(0.74 0.14 315)' },
+  skills: { labelKey: 'hostGroup.skills', color: 'var(--prism-skills)' },
+  plugins: { labelKey: 'hostGroup.plugins', color: 'var(--prism-plugins)' },
+  subagents: { labelKey: 'hostGroup.subagents', color: 'var(--prism-subagents)' },
   chatMessages: { labelKey: 'hostGroup.chatMessages', color: 'var(--prism-user)' },
   other: { labelKey: 'hostGroup.other', color: 'var(--prism-tool-io)' },
 };
@@ -130,7 +141,12 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         {/* 1. Context Stats */}
         <section class="hp-card">
           <div class="hp-card-head">
-            <h2>{t('stats.context.title')}</h2>
+            <div class="hp-card-title-group">
+              <span class="hp-icon-tile sm tone-accent">
+                <IconGauge size={14} />
+              </span>
+              <h2>{t('stats.context.title')}</h2>
+            </div>
             <span
               class={`hp-pill ${pressureTone ? `tone-${pressureTone}` : ''}`}
               title={
@@ -179,7 +195,7 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               <dt>{t('stats.context.model')}</dt>
               <dd class="hp-model-dd">
                 <span class="hp-swatch-dot" style={{ background: ctx.modelColor }} />
-                {ctx.currentModel}
+                <span>{ctx.currentModel}</span>
                 {ctx.modelSwitches.length > 0 &&
                   t('stats.context.modelSwitches', { count: ctx.modelSwitches.length })}
               </dd>
@@ -187,64 +203,60 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           </dl>
           <div class="hp-quick-pills">
             <button type="button" class="hp-mini-pill" onClick={() => onJumpTab('files')}>
-              {t('stats.quick.files', { reads: ctx.fileReads, writes: ctx.fileWrites })}
+              <IconFile size={13} />
+              <span>{t('stats.quick.files', { reads: ctx.fileReads, writes: ctx.fileWrites })}</span>
             </button>
             <button type="button" class="hp-mini-pill" onClick={() => onJumpTab('commands')}>
-              {t('stats.quick.cmds', { count: ctx.commandCount })}
+              <IconTerminal size={13} />
+              <span>{t('stats.quick.cmds', { count: ctx.commandCount })}</span>
             </button>
             {ctx.hasFamily && (
               <button type="button" class="hp-mini-pill accent" onClick={() => onJumpTab('fleet')}>
-                {t('stats.quick.fleet', { count: ctx.subagentCount })}
+                <IconUsers size={13} />
+                <span>{t('stats.quick.fleet', { count: ctx.subagentCount })}</span>
               </button>
             )}
             {data.promptAuditSummary?.available && (
               <button type="button" class="hp-mini-pill" onClick={() => onJumpTab('audit')}>
-                {t('stats.quick.prompt', {
-                  tokens: fmtTokens(
-                    (data.promptAuditSummary.systemPromptTokens || 0) +
-                      (data.promptAuditSummary.toolSchemaTokens || 0),
-                  ),
-                })}
+                <IconShield size={13} />
+                <span>
+                  {t('stats.quick.prompt', {
+                    tokens: fmtTokens(
+                      (data.promptAuditSummary.systemPromptTokens || 0) +
+                        (data.promptAuditSummary.toolSchemaTokens || 0),
+                    ),
+                  })}
+                </span>
               </button>
             )}
           </div>
         </section>
 
         {/* 2. Token Stats */}
-        <section class="hp-card hp-stat-card">
-          <div class="hp-card-head">
-            <h2>{t('stats.token.title')}</h2>
-            <div class="hp-toolbar-inline">
-              {cacheHealth?.tier && (
-                <span
-                  class={`hp-pill hp-cache-tier tier-${cacheHealth.tier}`}
-                  title={cacheHealthTooltip}
-                >
-                  {t(CACHE_TIER_KEY[cacheHealth.tier] || 'cache.tier.cold')}
-                </span>
-              )}
-              {cacheHealth?.coldStartRecovered && (
-                <span class="hp-pill tone-ok" title={cacheHealthTooltip}>
-                  {t('cache.health.recoveredBadge')}
-                </span>
-              )}
-              <button
-                type="button"
-                class={`hp-pill hp-pill-btn ${cacheTone}`}
-                onClick={toggleCacheRateMode}
-                title={t('stats.token.cacheToggleTooltip', {
-                  session: tok.cacheHitRate !== null ? `${tok.cacheHitRate}%` : '—',
-                  latest:
-                    tok.latestCacheHitRate !== null && tok.latestCacheHitRate !== undefined
-                      ? `${tok.latestCacheHitRate}%`
-                      : '—',
-                })}
-              >
-                {activeCacheRate !== null
-                  ? `${t('sessions.cachePct', { pct: activeCacheRate })} · ${cacheTag}`
-                  : t('sessions.cacheNa')}
-              </button>
+        <section class="hp-card">
+          <div class="hp-card-head hp-wrap">
+            <div class="hp-card-title-group">
+              <span class="hp-icon-tile sm tone-ok">
+                <IconTokens size={14} />
+              </span>
+              <h2>{t('stats.token.title')}</h2>
             </div>
+            <button
+              type="button"
+              class={`hp-pill hp-pill-btn ${cacheTone}`}
+              onClick={toggleCacheRateMode}
+              title={t('stats.token.cacheToggleTooltip', {
+                session: tok.cacheHitRate !== null ? `${tok.cacheHitRate}%` : '—',
+                latest:
+                  tok.latestCacheHitRate !== null && tok.latestCacheHitRate !== undefined
+                    ? `${tok.latestCacheHitRate}%`
+                    : '—',
+              })}
+            >
+              {activeCacheRate !== null
+                ? `${t('sessions.cachePct', { pct: activeCacheRate })} · ${cacheTag}`
+                : t('sessions.cacheNa')}
+            </button>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtTokens(tok.totalTokens)}</span>
@@ -258,6 +270,25 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
             >
               {t('stats.token.ref', { usd: fmtUsd(tok.costUsd) })}
             </span>
+            {cacheHealth?.tier && (
+              <span
+                class={`hp-pill ${
+                  cacheHealth.tier === 'hot'
+                    ? 'tone-ok'
+                    : cacheHealth.tier === 'warm'
+                      ? 'tone-warn'
+                      : 'tone-err'
+                }`}
+                title={cacheHealthTooltip}
+              >
+                {t(CACHE_TIER_KEY[cacheHealth.tier] || 'cache.tier.cold')}
+              </span>
+            )}
+            {cacheHealth?.coldStartRecovered && (
+              <span class="hp-pill tone-ok" title={cacheHealthTooltip}>
+                {t('cache.health.recoveredBadge')}
+              </span>
+            )}
           </div>
           <dl class="hp-kv-list">
             <div class="hp-kv">
@@ -300,9 +331,10 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
               </div>
             )}
           </dl>
+
           {recentCachePts.length >= 2 && (
             <div
-              class="hp-elastic-chart"
+              class="hp-stat-viz"
               title={
                 cacheHealth && cacheHealth.turnTrajectory.length > 0
                   ? cacheHealth.turnTrajectory
@@ -316,36 +348,26 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
                   : undefined
               }
             >
-              <div class="hp-elastic-head">
+              <div class="hp-stat-viz-head">
                 <span>{t('stats.token.cacheTrendLabel')}</span>
-                <span class="hp-mono">{recentCachePts[recentCachePts.length - 1]}%</span>
+                <span class="hp-mono">
+                  {cacheHealth && cacheHealth.measuredRequests >= 2
+                    ? t('cache.health.recentFirst', {
+                        first: Math.round((cacheHealth.firstHitRate ?? 0) * 1000) / 10,
+                        last: Math.round((cacheHealth.latestHitRate ?? 0) * 1000) / 10,
+                      })
+                    : `${recentCachePts[recentCachePts.length - 1]}%`}
+                </span>
               </div>
-              <svg viewBox="0 0 180 34" class="hp-elastic-svg">
-                <polyline
-                  fill="none"
-                  stroke="var(--hp-ok)"
-                  stroke-width="1.6"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  points={recentCachePts
-                    .map((v, idx) => {
-                      const x = (idx / Math.max(1, recentCachePts.length - 1)) * 176 + 2;
-                      const y = 31 - (Math.max(0, Math.min(100, v)) / 100) * 27;
-                      return `${x.toFixed(1)},${y.toFixed(1)}`;
-                    })
-                    .join(' ')}
-                />
-              </svg>
-              {cacheHealth && cacheHealth.measuredRequests >= 2 && (
-                <div class="hp-dim hp-mono" style={{ fontSize: '10px' }}>
-                  {t('cache.health.recentFirst', {
-                    first: Math.round((cacheHealth.firstHitRate ?? 0) * 1000) / 10,
-                    last: Math.round((cacheHealth.latestHitRate ?? 0) * 1000) / 10,
-                  })}
-                </div>
-              )}
+              <DotMatrixChart
+                values={recentCachePts}
+                color="var(--hp-ok)"
+                rows={4}
+                label={t('stats.token.cacheTrendLabel')}
+              />
             </div>
           )}
+
           <div
             class="hp-split-bar"
             title={t('stats.token.splitTitle', {
@@ -359,10 +381,17 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
         </section>
 
         {/* 3. Timing Stats */}
-        <section class="hp-card hp-stat-card">
+        <section class="hp-card">
           <div class="hp-card-head">
-            <h2>{t('stats.timing.title')}</h2>
-            <span class="hp-pill">{data.lsEnriched ? t('stats.timing.lsExact') : t('stats.timing.transcript')}</span>
+            <div class="hp-card-title-group">
+              <span class="hp-icon-tile sm tone-gold">
+                <IconClock size={14} />
+              </span>
+              <h2>{t('stats.timing.title')}</h2>
+            </div>
+            <span class={`hp-pill ${data.lsEnriched ? 'tone-accent' : ''}`}>
+              {data.lsEnriched ? t('stats.timing.lsExact') : t('stats.timing.transcript')}
+            </span>
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">{fmtMs(time.activeMs)}</span>
@@ -404,43 +433,27 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
             </div>
             <div class="hp-kv">
               <dt>{t('stats.timing.modelToolGap')}</dt>
-              <dd>{fmtMs(time.ttftTotalMs + time.streamingTotalMs)} / {fmtMs(time.toolTotalMs)} / {fmtMs(time.gapMs)}</dd>
+              <dd>
+                {fmtMs(time.ttftTotalMs + time.streamingTotalMs)} / {fmtMs(time.toolTotalMs)} / {fmtMs(time.gapMs)}
+              </dd>
             </div>
           </dl>
-          {recentSpeedPts.length >= 2 && (() => {
-            const maxTps = Math.max(1, ...recentSpeedPts);
-            const minTps = Math.min(...recentSpeedPts);
-            const span = Math.max(1, maxTps - minTps);
-            const pts = recentSpeedPts
-              .map((v, idx) => {
-                const x = (idx / Math.max(1, recentSpeedPts.length - 1)) * 176 + 2;
-                const y = 31 - ((v - minTps) / span) * 25 - 1;
-                return `${x.toFixed(1)},${y.toFixed(1)}`;
-              })
-              .join(' ');
-            return (
-              <div class="hp-elastic-chart" aria-hidden="true">
-                <div class="hp-elastic-head">
-                  <span>{t('stats.timing.speedTrendLabel')}</span>
-                  <span class="hp-mono">{Math.round(maxTps)} peak</span>
-                </div>
-                <svg viewBox="0 0 180 34" class="hp-elastic-svg">
-                  <polygon
-                    points={`2,32 ${pts} 178,32`}
-                    fill="color-mix(in oklch, var(--hp-accent) 20%, transparent)"
-                  />
-                  <polyline
-                    fill="none"
-                    stroke="var(--hp-accent)"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    points={pts}
-                  />
-                </svg>
+
+          {recentSpeedPts.length >= 2 && (
+            <div class="hp-stat-viz">
+              <div class="hp-stat-viz-head">
+                <span>{t('stats.timing.speedTrendLabel')}</span>
+                <span class="hp-mono">{Math.round(Math.max(...recentSpeedPts))} peak</span>
               </div>
-            );
-          })()}
+              <TickBarChart
+                values={recentSpeedPts}
+                color="var(--hp-gold)"
+                height={30}
+                label={t('stats.timing.speedTrendLabel')}
+              />
+            </div>
+          )}
+
           <div
             class="hp-split-bar"
             title={t('stats.timing.splitTitle', {
@@ -452,30 +465,33 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
             <span style={{ width: `${pctTtft}%`, background: 'var(--prism-system)' }} />
             <span style={{ width: `${pctStream}%`, background: 'var(--prism-user)' }} />
             <span style={{ width: `${pctTool}%`, background: 'var(--prism-tool-io)' }} />
-            <span style={{ width: `${pctGap}%`, background: 'var(--hp-border)' }} />
+            <span style={{ width: `${pctGap}%`, background: 'var(--hp-chart-muted)' }} />
           </div>
         </section>
       </div>
 
-        {/* Context Prism Bar (Host Exact tokenGroups when available, 6-band heuristic fallback) */}
-      <section class="hp-card hp-prism-card">
-        <div class="hp-card-head">
-          <h2>
-            {t('stats.prism.title')}{' '}
-            <span class="hp-approx-tag">
-              {win.postCompaction
-                ? t('stats.prism.postCompact', {
-                    tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
-                  })
-                : win.source === 'host'
-                  ? t('stats.prism.hostExact', {
+      {/* Context Prism Bar (Host Exact tokenGroups when available, 6-band heuristic fallback) */}
+      <section class="hp-card">
+        <div class="hp-card-head hp-wrap">
+          <div class="hp-card-title-group">
+            <IconLayers size={16} />
+            <h2>
+              <span>{t('stats.prism.title')}</span>
+              <span class="hp-approx-tag">
+                {win.postCompaction
+                  ? t('stats.prism.postCompact', {
                       tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
                     })
-                  : t('stats.prism.estimate', {
-                      tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
-                    })}
-            </span>
-          </h2>
+                  : win.source === 'host'
+                    ? t('stats.prism.hostExact', {
+                        tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
+                      })
+                    : t('stats.prism.estimate', {
+                        tokens: winUsed !== null ? fmtTokens(winUsed) : '—',
+                      })}
+              </span>
+            </h2>
+          </div>
           <div class="hp-seg-group">
             <button
               type="button"

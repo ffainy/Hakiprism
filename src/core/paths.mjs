@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync as _readdirSync, readFileSync, statSync as _statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -106,4 +106,79 @@ export function getSwarmDir(conversationId) {
 
 export function getIndexDbPath() {
   return join(resolvePluginDataDir(), 'hakiprism-index.db');
+}
+
+const MAX_CLI_LOG_FILES = 16;
+
+/**
+ * Returns existing desktop language-server and recent CLI log files for
+ * read-only incremental safety/429 diagnostics.
+ */
+export function getHostLogCandidates() {
+  const candidates = [];
+  const envLogDir = process.env.HAKIPRISM_LOG_DIR;
+  if (envLogDir && envLogDir.trim()) {
+    const dir = resolve(envLogDir.trim());
+    try {
+      if (existsSync(dir)) {
+        const { readdirSync, statSync } = requireFs();
+        const files = readdirSync(dir)
+          .filter((name) => name.endsWith('.log'))
+          .map((name) => {
+            const p = join(dir, name);
+            try {
+              return { path: p, mtimeMs: statSync(p).mtimeMs };
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.mtimeMs - a.mtimeMs)
+          .slice(0, MAX_CLI_LOG_FILES);
+        return files.map((f) => f.path);
+      }
+    } catch {
+      return [];
+    }
+    return [];
+  }
+
+  let desktopLog = null;
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    desktopLog = join(process.env.APPDATA, 'Antigravity', 'logs', 'language_server.log');
+  } else if (process.platform === 'darwin') {
+    desktopLog = join(homedir(), 'Library', 'Application Support', 'Antigravity', 'logs', 'language_server.log');
+  } else {
+    desktopLog = join(homedir(), '.config', 'Antigravity', 'logs', 'language_server.log');
+  }
+  if (desktopLog && existsSync(desktopLog)) candidates.push(desktopLog);
+
+  const cliLogDir = join(resolveAgyCliRoot(), 'log');
+  try {
+    if (existsSync(cliLogDir)) {
+      const { readdirSync, statSync } = requireFs();
+      const cliFiles = readdirSync(cliLogDir)
+        .filter((name) => name.endsWith('.log'))
+        .map((name) => {
+          const p = join(cliLogDir, name);
+          try {
+            return { path: p, mtimeMs: statSync(p).mtimeMs };
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, MAX_CLI_LOG_FILES);
+      for (const f of cliFiles) candidates.push(f.path);
+    }
+  } catch {
+    // Fail soft when CLI log directory is unreadable
+  }
+
+  return candidates;
+}
+
+function requireFs() {
+  return { readdirSync: _readdirSync, statSync: _statSync };
 }

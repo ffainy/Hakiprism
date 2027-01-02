@@ -276,15 +276,31 @@ export function SessionDashboard({
                       sec: detail.alerts.wait.elapsedSec,
                       threshold: detail.alerts.wait.thresholdSec,
                     })
-                  : t('alerts.waitFirstToken', {
-                      sec: detail.alerts.wait.elapsedSec,
-                      threshold: detail.alerts.wait.thresholdSec,
-                    })}
+                  : detail.alerts.wait.kind === 'stream_silent'
+                    ? t('alerts.waitStreamSilent', {
+                        sec: detail.alerts.wait.elapsedSec,
+                        threshold: detail.alerts.wait.thresholdSec,
+                      })
+                    : t('alerts.waitFirstToken', {
+                        sec: detail.alerts.wait.elapsedSec,
+                        threshold: detail.alerts.wait.thresholdSec,
+                      })}
+              </span>
+            </span>
+          )}
+          {(detail.alerts.safety?.safetyRateLimitCount || 0) > 0 && (
+            <span class="hp-alert-banner-msg tone-warn">
+              <IconAlert size={15} />
+              <span>
+                {t('alerts.safetyRateLimit', {
+                  count: detail.alerts.safety?.safetyRateLimitCount || 0,
+                })}
               </span>
             </span>
           )}
           {(detail.alerts.errors || []).slice(0, 2).map((err) => {
-            const kindLabel = t(ALERT_KIND_KEY[err.kind] || 'alerts.kind.other');
+            const baseKind = t(ALERT_KIND_KEY[err.kind] || 'alerts.kind.other');
+            const kindLabel = err.subkind ? `${baseKind} (${err.subkind})` : baseKind;
             const waitNote = err.retryAfterSec
               ? t('alerts.waitSuggest', { sec: err.retryAfterSec })
               : '';

@@ -63,7 +63,7 @@ export interface TimelinePoint {
 
 export interface SessionAlertWait {
   active: boolean;
-  kind: 'first_token' | 'tool' | null;
+  kind: 'first_token' | 'tool' | 'stream_silent' | null;
   elapsedSec: number;
   thresholdSec: number;
 }
@@ -72,10 +72,33 @@ export interface SessionAlertError {
   stepIndex: number;
   turn: number;
   kind: string;
+  subkind?: string;
   retryCount: number;
   retryAfterSec: number | null;
   occurredAtMs: number;
   snippet?: string;
+}
+
+export interface HostSafetySummary {
+  available?: boolean;
+  scannedFiles?: number;
+  scannedAt?: string;
+  windowMs?: number;
+  safetyTriggerCount: number;
+  stage2Count?: number;
+  stage3Count?: number;
+  toolSafetyCount?: number;
+  safetyRateLimitCount: number;
+  hostRateLimitCount: number;
+  recentEvents?: Array<{
+    kind: string;
+    tsMs: number;
+    tag: string;
+    correlatedWithSafety: boolean;
+    skipped: boolean;
+    parentFailed: boolean;
+    snippet: string;
+  }>;
 }
 
 export interface SessionAlertSlow {
@@ -91,6 +114,7 @@ export interface SessionAlertsData {
   wait: SessionAlertWait | null;
   errors: SessionAlertError[];
   slowRequests?: SessionAlertSlow[];
+  safety?: HostSafetySummary;
 }
 
 export interface CacheHealthData {
@@ -589,6 +613,7 @@ export interface OverviewData {
   workspaces: Array<{ name: string; count: number }>;
   sessions: OverviewSessionCard[];
   totalMatchingSessions: number;
+  hostDiagnostics?: HostSafetySummary | null;
 }
 
 export interface QuotaWindowCalibration {

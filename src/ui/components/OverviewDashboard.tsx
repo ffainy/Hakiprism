@@ -374,6 +374,28 @@ export function OverviewDashboard({ transport, onSelectSession }: OverviewDashbo
         </div>
       </div>
 
+      {data?.hostDiagnostics &&
+        (data.hostDiagnostics.safetyTriggerCount > 0 ||
+          data.hostDiagnostics.safetyRateLimitCount > 0 ||
+          data.hostDiagnostics.hostRateLimitCount > 0) && (
+          <div class="hp-alert-banner" role="status" style={{ fontSize: '12.5px' }}>
+            <span
+              class={`hp-alert-banner-msg ${
+                data.hostDiagnostics.safetyRateLimitCount > 0 ? 'tone-warn' : ''
+              }`}
+            >
+              <IconAlert size={14} />
+              <span>
+                {t('alerts.hostDiagnostics', {
+                  safety: data.hostDiagnostics.safetyTriggerCount,
+                  safety429: data.hostDiagnostics.safetyRateLimitCount,
+                  host429: data.hostDiagnostics.hostRateLimitCount,
+                })}
+              </span>
+            </span>
+          </div>
+        )}
+
       {/* Active cross-filters banner */}
       {hasFilters && (
         <div class="hp-active-filters">

@@ -472,6 +472,9 @@ export const zhCN: Record<TranslationKey, string> = {
   'alerts.waitSuggest': ' · 建议等待 {sec}s',
   'alerts.waitFirstToken': '首 Token 等待 {sec}s（阈值 {threshold}s）',
   'alerts.waitTool': '工具执行 {sec}s（阈值 {threshold}s）',
+  'alerts.waitStreamSilent': '流式输出静默 {sec}s（阈值 {threshold}s）',
+  'alerts.safetyRateLimit': '宿主日志检测到 {count} 次后台安全预检触发 429 限流',
+  'alerts.hostDiagnostics': '宿主日志（24h）：安全预检 {safety} 次 · 预检 429 {safety429} 次 · 后台 429 {host429} 次',
   'alerts.jumpStep': '查看 #{step}',
 
   // Pricing overrides

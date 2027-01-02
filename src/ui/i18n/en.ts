@@ -470,6 +470,9 @@ export const en = {
   'alerts.waitSuggest': ' · suggest wait {sec}s',
   'alerts.waitFirstToken': 'First token wait {sec}s (threshold {threshold}s)',
   'alerts.waitTool': 'Tool running {sec}s (threshold {threshold}s)',
+  'alerts.waitStreamSilent': 'Stream silent for {sec}s (threshold {threshold}s)',
+  'alerts.safetyRateLimit': 'Host logs show {count} safety-precheck 429 limit(s)',
+  'alerts.hostDiagnostics': 'Host logs (24h): {safety} safety check(s) · {safety429} safety 429 · {host429} background 429',
   'alerts.jumpStep': 'Inspect #{step}',
 
   // Pricing overrides

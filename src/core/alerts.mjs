@@ -8,6 +8,8 @@
  * model responses, or full error payloads.
  */
 
+export const STREAM_SILENT_WARN_MS = 90_000;
+
 export const ERROR_KINDS = [
   'rate_limited',
   'timeout',
@@ -17,6 +19,14 @@ export const ERROR_KINDS = [
   'server_error',
   'cancelled',
   'other',
+];
+
+export const ERROR_SUBKINDS = [
+  'stream_stall',
+  'eof',
+  'region',
+  'connection',
+  'unavailable',
 ];
 
 const MAX_SNIPPET_LEN = 120;
@@ -82,7 +92,7 @@ export function extractRetryAfterSec(text) {
  */
 export function classifyRequestError(rawText) {
   const snippet = sanitizeErrorText(rawText);
-  if (!snippet) return { kind: '', retryAfterSec: null, snippet: '' };
+  if (!snippet) return { kind: '', subkind: '', retryAfterSec: null, snippet: '' };
   const retryAfterSec = extractRetryAfterSec(snippet);
   let kind = 'other';
   if (/rate[\s_-]*limit|too\s+many\s+requests|\b429\b|RateLimitError|RESOURCE_EXHAUSTED/i.test(snippet)) {
@@ -104,7 +114,21 @@ export function classifyRequestError(rawText) {
   } else if (/cancel(?:l)?ed|aborted|abort\s+error/i.test(snippet)) {
     kind = 'cancelled';
   }
-  return { kind, retryAfterSec, snippet };
+
+  let subkind = '';
+  if (/stream\s+idle\s+timeout|stream\s+stall|idle\s+stream/i.test(snippet)) {
+    subkind = 'stream_stall';
+  } else if (/unexpected\s+eof|\beof\b|broken\s+pipe/i.test(snippet)) {
+    subkind = 'eof';
+  } else if (/region\s+not\s+supported|unsupported\s+location|not\s+available\s+in\s+your\s+(?:country|region)|geo[- ]?restrict/i.test(snippet)) {
+    subkind = 'region';
+  } else if (/econnreset|econnrefused|enotfound|proxy|tls|handshake|\bdns\b|socket\s+hang\s+up/i.test(snippet)) {
+    subkind = 'connection';
+  } else if (/\b502\b|\b503\b|\b504\b|overload|service\s+unavailable/i.test(snippet)) {
+    subkind = 'unavailable';
+  }
+
+  return { kind, subkind, retryAfterSec, snippet };
 }
 
 /**
@@ -130,6 +154,7 @@ export function extractRetryDiagnostics(retryInfos) {
   return {
     retryCount,
     errorKind: cls.kind,
+    ...(cls.subkind ? { errorSubkind: cls.subkind } : {}),
     retryAfterSec: cls.retryAfterSec,
     errorSnippet: cls.snippet,
   };
@@ -158,10 +183,12 @@ export function summarizeWaitAlert({
   nowMs = Date.now(),
   firstTokenWaitThresholdSec = 30,
   toolWaitThresholdSec = 60,
+  streamSilentThresholdSec = STREAM_SILENT_WARN_MS / 1000,
 } = {}) {
   if (status !== 'running') return null;
   const ftThr = Number(firstTokenWaitThresholdSec);
   const toolThr = Number(toolWaitThresholdSec);
+  const silentThr = Number(streamSilentThresholdSec);
   const stepList = Array.isArray(steps) ? steps : [];
 
   if (Number.isFinite(toolThr) && toolThr > 0) {
@@ -220,6 +247,22 @@ export function summarizeWaitAlert({
     }
   }
 
+  if (Number.isFinite(silentThr) && silentThr > 0) {
+    const tl = Array.isArray(timeline) ? timeline : [];
+    const latestPt = tl.length > 0 ? tl[tl.length - 1] : null;
+    const latestStep = stepList.length > 0 ? stepList[stepList.length - 1] : null;
+    const lastActivityMs = Math.max(
+      latestPt ? toMs(latestPt.createdAt) : 0,
+      latestStep ? toMs(latestStep.createdMs) : 0,
+    );
+    if (lastActivityMs > 0 && latestPt && (latestPt.ttftMs || 0) > 0) {
+      const elapsedSec = Math.max(0, Math.round(((nowMs - lastActivityMs) / 1000) * 10) / 10);
+      if (elapsedSec >= silentThr) {
+        return { active: true, kind: 'stream_silent', elapsedSec, thresholdSec: silentThr };
+      }
+    }
+  }
+
   return null;
 }
 
@@ -232,11 +275,13 @@ export function buildSessionAlerts({
   detail = null,
   steps = [],
   lsCalls = [],
+  safetySummary = null,
   nowMs = Date.now(),
   thresholds = {},
 } = {}) {
   const firstTokenWaitThresholdSec = thresholds.firstTokenWaitThresholdSec ?? 30;
   const toolWaitThresholdSec = thresholds.toolWaitThresholdSec ?? 60;
+  const streamSilentThresholdSec = thresholds.streamSilentThresholdSec ?? STREAM_SILENT_WARN_MS / 1000;
   const timeline = Array.isArray(detail?.timeline) ? detail.timeline : [];
   const status = detail?.status || 'idle';
 
@@ -247,6 +292,7 @@ export function buildSessionAlerts({
     nowMs,
     firstTokenWaitThresholdSec,
     toolWaitThresholdSec,
+    streamSilentThresholdSec,
   });
 
   const timelineByStep = new Map();
@@ -264,6 +310,7 @@ export function buildSessionAlerts({
       ...prev,
       ...entry,
       kind: entry.kind || prev.kind,
+      subkind: entry.subkind || prev.subkind || '',
       retryCount: Math.max(prev.retryCount || 0, entry.retryCount || 0),
       retryAfterSec: entry.retryAfterSec ?? prev.retryAfterSec ?? null,
       snippet: entry.snippet || prev.snippet || '',
@@ -290,6 +337,7 @@ export function buildSessionAlerts({
       stepIndex,
       turn: Number(pt?.turn ?? call.turn ?? 0),
       kind: kind || (retryCount > 0 ? 'other' : ''),
+      subkind: String(call.errorSubkind || ''),
       retryCount,
       retryAfterSec: call.retryAfterSec ?? null,
       occurredAtMs,
@@ -320,6 +368,7 @@ export function buildSessionAlerts({
       stepIndex: s.stepIndex,
       turn: Number(s.turn || 0),
       kind: cls.kind,
+      subkind: cls.subkind || '',
       retryCount: 0,
       retryAfterSec: cls.retryAfterSec,
       occurredAtMs: toMs(s.createdMs),
@@ -367,10 +416,20 @@ export function buildSessionAlerts({
   }
   slowRequests.sort((a, b) => b.durationSec - a.durationSec);
 
+  const safety = safetySummary
+    ? {
+        safetyTriggerCount: Number(safetySummary.safetyTriggerCount || 0),
+        safetyRateLimitCount: Number(safetySummary.safetyRateLimitCount || 0),
+        hostRateLimitCount: Number(safetySummary.hostRateLimitCount || 0),
+        recentEvents: Array.isArray(safetySummary.recentEvents) ? safetySummary.recentEvents : [],
+      }
+    : null;
+
   return {
-    hasAlert: Boolean(wait?.active) || errors.length > 0,
+    hasAlert: Boolean(wait?.active) || errors.length > 0 || Boolean(safety && safety.safetyRateLimitCount > 0),
     wait,
     errors,
     slowRequests: slowRequests.slice(0, 20),
+    ...(safety ? { safety } : {}),
   };
 }

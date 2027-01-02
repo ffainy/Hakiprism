@@ -41,6 +41,7 @@ import {
 } from './proto-wire.mjs';
 import { computeCycleWindow, computeQuotaPace, QuotaCalibrationEngine, windowMsForKind } from './quota.mjs';
 import { classifyRates, RATE_VERSION, summarizeRates, summarizeTtftBuckets } from './rate-quality.mjs';
+import { scanHostSafetyLogs } from './safety-monitor.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
 import { classifyToolName, isCompactionStepType, localDateKey } from './transcript.mjs';
 
@@ -763,6 +764,7 @@ async function buildOverview(params = {}, store = sharedIndexStore, context = {}
       .sort((a, b) => b.count - a.count),
     sessions: sessionCards.slice(0, 150),
     totalMatchingSessions: sessionCards.length,
+    hostDiagnostics: context.skipHostLogs ? null : scanHostSafetyLogs({ maxAgeMs: 2000 }),
   };
 }
 
@@ -812,6 +814,7 @@ async function buildSessionDetail(
     signal = null,
     firstTokenWaitThresholdSec = 30,
     toolWaitThresholdSec = 60,
+    skipHostLogs = false,
     pricingOverrides = undefined,
   } = {},
 ) {
@@ -1240,10 +1243,12 @@ async function buildSessionDetail(
     }
   }
 
+  const safetySummary = skipHostLogs ? null : scanHostSafetyLogs({ maxAgeMs: 2000, nowMs });
   const alerts = buildSessionAlerts({
     detail: { timeline, status: meta?.status || 'idle' },
     steps: parsed.steps,
     lsCalls: lsMeta?.calls || [],
+    safetySummary,
     nowMs,
     thresholds: { firstTokenWaitThresholdSec, toolWaitThresholdSec },
   });
@@ -3122,8 +3127,20 @@ export async function handlePrismRoute(route, params = {}, context = {}) {
         firstTokenWaitThresholdSec:
           params.firstTokenWaitThresholdSec ?? context.firstTokenWaitThresholdSec ?? 30,
         toolWaitThresholdSec: params.toolWaitThresholdSec ?? context.toolWaitThresholdSec ?? 60,
+        skipHostLogs: Boolean(params.skipHostLogs ?? context.skipHostLogs),
         pricingOverrides: context.pricingOverrides,
       });
+
+    case 'diagnostics.hostLogs':
+      return {
+        ...scanHostSafetyLogs({
+          force: Boolean(params.force),
+          maxAgeMs: 2000,
+          nowMs: typeof context.nowMs === 'number' ? context.nowMs : Date.now(),
+          windowMs: typeof params.windowMs === 'number' ? params.windowMs : 24 * 3_600_000,
+        }),
+        lsDiagnostics: getLsClientDiagnostics(),
+      };
 
     case 'session.steps':
       return buildSessionSteps(

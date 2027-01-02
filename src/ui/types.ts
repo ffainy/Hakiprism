@@ -129,6 +129,9 @@ export interface SessionDetailData {
     modelReferenceLabel?: string | null;
     pressurePct: number | null;
     postCompaction?: boolean;
+    compactedPending?: boolean;
+    preCompactUsedTokens?: number | null;
+    preCompactPressurePct?: number | null;
     mediaCount: number;
     fileReads: number;
     fileWrites: number;
@@ -202,6 +205,9 @@ export interface SessionDetailData {
     source?: 'host' | 'estimate';
     hostGroups?: Array<{ id: string; name: string; tokens: number }> | null;
     postCompaction?: boolean;
+    compactedPending?: boolean;
+    preCompactUsedTokens?: number | null;
+    preCompactPressurePct?: number | null;
     approximate: boolean;
   };
   promptAuditSummary?: {

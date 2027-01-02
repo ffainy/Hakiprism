@@ -474,3 +474,88 @@ export function readConversationModelRouting(conversationId) {
     }
   }
 }
+
+/**
+ * Inspects `steps` in a conversation DB to distinguish genuine summary
+ * checkpoints (protobuf `field 30` containing `field 5` summary text) from
+ * non-summary checkpoints (`field 30` without `field 5`) and superseded
+ * checkpoints (`status === 5` CLEARED). Always fails soft.
+ */
+export function readConversationCompactionState(conversationId) {
+  const dbPath = getConversationDbPath(conversationId);
+  if (!dbPath || !existsSync(dbPath)) return { available: false, checkpoints: [] };
+
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const hasTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='steps'")
+      .get();
+    if (!hasTable) return { available: false, checkpoints: [] };
+
+    const cols = new Set(
+      db
+        .prepare('PRAGMA table_info(steps)')
+        .all()
+        .map((c) => c.name),
+    );
+    if (!cols.has('idx') || !cols.has('step_payload') || !cols.has('status')) {
+      return { available: false, checkpoints: [] };
+    }
+
+    const rows = db
+      .prepare('SELECT idx, status, step_payload FROM steps WHERE step_payload IS NOT NULL ORDER BY idx ASC')
+      .all();
+
+    const checkpoints = [];
+    let summaryCheckpointCount = 0;
+    let nonSummaryCheckpointCount = 0;
+    let latestActiveSummary = null;
+
+    for (const r of rows) {
+      const payload = r.step_payload;
+      if (!(payload instanceof Uint8Array) || payload.length === 0) continue;
+      const root = parseWireFields(payload, 0, payload.length);
+      if (!root) continue;
+      const f30 = root.find((f) => f.field === 30 && f.wire === 2);
+      if (!f30) continue;
+      const sub = parseWireFields(payload, f30.start, f30.end);
+      const f5 = sub?.find((f) => f.field === 5 && f.wire === 2);
+      const summaryText = f5 ? decodeString(payload, f5) : '';
+      const isSummaryCheckpoint = Boolean(f5 && summaryText.trim().length > 0);
+      const cleared = Number(r.status) === 5;
+      const summaryTokens = isSummaryCheckpoint ? estimateTokens(summaryText) : 0;
+
+      const entry = {
+        stepIndex: Number(r.idx),
+        status: Number(r.status),
+        cleared,
+        isSummaryCheckpoint,
+        summaryTokens,
+      };
+      checkpoints.push(entry);
+      if (isSummaryCheckpoint) {
+        summaryCheckpointCount += 1;
+        if (!cleared) latestActiveSummary = entry;
+      } else {
+        nonSummaryCheckpointCount += 1;
+      }
+    }
+
+    return {
+      available: true,
+      summaryCheckpointCount,
+      nonSummaryCheckpointCount,
+      latestActiveSummary,
+      checkpoints,
+    };
+  } catch {
+    return { available: false, checkpoints: [] };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}

@@ -48,6 +48,8 @@ This document is the canonical reference for every number Hakiprism displays. Wh
 - **Switching models** never carries over a prior model's window limit.
 - **Model provider reference** (`src/core/context-ref.mjs`) is annotation-only (`modelReferenceMaxContextTokens` / `modelReferenceLabel`): Gemini families `1M`, Claude 4.6/5.5 `1M` (label `1M`, not a fabricated 1,048,576), GPT-OSS 120B `128K`, GPT `272K`. Unknown models and placeholders return `null` and never inherit family references.
 - Pressure above 100% is preserved honestly (e.g. `150%`).
+- **Largest-remainder apportioning** (`src/core/context-math.mjs`, `apportionCounts`): all 6-band context splits and host `chatMessages` sub-splits use Hamilton largest-remainder rounding so partitions sum strictly to the target total without rounding drift.
+- **Compaction pending estimate** (`compactedPending`): when a genuine summary checkpoint (`field 30` containing `field 5`, excluding non-summary title checkpoints and `status === 5` CLEARED steps) occurs after the latest non-compaction model call and the host has not yet emitted a post-compaction `StreamAgentStateUpdates` reading, Hakiprism displays an `≈` fallback estimate (`min(preCompactUsedTokens, fixedTokens + summaryTokens)`) alongside `preCompactUsedTokens` / `preCompactPressurePct` until the next turn restores exact API usage.
 
 ## 5. Quota calibration & reset cycles
 

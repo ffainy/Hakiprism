@@ -192,6 +192,8 @@ export const en = {
   'stats.context.refNote': 'ref {label}',
   'stats.context.refTooltip': 'Provider reference only (not used as the denominator)',
   'stats.context.postCompact': 'Post-compact',
+  'stats.context.compactedPending': 'Compacted (awaiting next turn)',
+  'stats.context.preCompactRef': 'pre-compact {pct}%',
   'stats.context.turnsCalls': 'Turns / Model Calls',
   'stats.context.turnsCallsValue': '{turns} turns · {calls} calls',
   'stats.context.peakContext': 'Peak Context',

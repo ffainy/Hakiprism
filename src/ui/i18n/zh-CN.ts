@@ -194,6 +194,8 @@ export const zhCN: Record<TranslationKey, string> = {
   'stats.context.refNote': '参考 {label}',
   'stats.context.refTooltip': '仅作厂商参考，不替代宿主分母',
   'stats.context.postCompact': '压缩后估算',
+  'stats.context.compactedPending': '已压缩（待下轮回填精确值）',
+  'stats.context.preCompactRef': '压缩前 {pct}%',
   'stats.context.turnsCalls': '轮次 / 模型调用',
   'stats.context.turnsCallsValue': '{turns} 轮 · {calls} 次调用',
   'stats.context.peakContext': '峰值上下文',

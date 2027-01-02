@@ -951,6 +951,10 @@ export function parseConversationTranscript(conversationId, { preferFull = false
     } else if (isCompactionStepType(type)) {
       pendingToolCalls = [];
       const fullContent = String(r.content || r.summary || '');
+      const statusRaw = String(r.status || 'DONE').toUpperCase();
+      const cleared = statusRaw === 'CLEARED' || statusRaw === '5';
+      const hasSummaryField = typeof r.summary === 'string' ? r.summary.trim().length > 0 : fullContent.trim().length > 0;
+      const summaryTokens = hasSummaryField ? estimateTokens(typeof r.summary === 'string' && r.summary.trim() ? r.summary : fullContent) : 0;
       steps.push({
         stepIndex,
         turn: currentTurn,
@@ -958,6 +962,9 @@ export function parseConversationTranscript(conversationId, { preferFull = false
         rawType: type,
         source: r.source || 'SYSTEM',
         status: r.status || 'DONE',
+        cleared,
+        isSummaryCheckpoint: hasSummaryField,
+        summaryTokens,
         createdAt,
         createdMs: Number.isFinite(createdMs) ? createdMs : 0,
         content: fullContent,

@@ -155,7 +155,7 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
                   : undefined
               }
             >
-              {ctx.postCompaction ? '≈ ' : ''}
+              {ctx.postCompaction || ctx.compactedPending ? '≈ ' : ''}
               {win.pressurePct !== null && win.pressurePct !== undefined
                 ? t('stats.context.windowPct', { pct: win.pressurePct })
                 : t('stats.context.windowUnknown')}
@@ -163,7 +163,7 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
           </div>
           <div class="hp-stat-hero">
             <span class="hp-stat-num">
-              {ctx.postCompaction ? '≈' : ''}
+              {ctx.postCompaction || ctx.compactedPending ? '≈' : ''}
               {ctx.currentContextTokens !== null && ctx.currentContextTokens !== undefined
                 ? fmtTokens(ctx.currentContextTokens)
                 : '—'}
@@ -179,7 +179,16 @@ export function SessionStats({ data, onJumpTab }: SessionStatsProps) {
                   · {t('stats.context.refNote', { label: ctx.modelReferenceLabel })}
                 </span>
               )}
-              {ctx.postCompaction ? ` · ${t('stats.context.postCompact')}` : ''}
+              {ctx.compactedPending
+                ? ` · ${t('stats.context.compactedPending')}`
+                : ctx.postCompaction
+                  ? ` · ${t('stats.context.postCompact')}`
+                  : ''}
+              {(ctx.compactedPending || ctx.postCompaction) &&
+                ctx.preCompactPressurePct !== null &&
+                ctx.preCompactPressurePct !== undefined && (
+                  <span> · {t('stats.context.preCompactRef', { pct: ctx.preCompactPressurePct })}</span>
+                )}
             </span>
           </div>
           <dl class="hp-kv-list">

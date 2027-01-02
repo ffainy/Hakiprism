@@ -10,6 +10,7 @@ import { buildSessionFleet, computeDelegatedTaskTotals, extractActivity } from '
 import { buildSessionAlerts } from './alerts.mjs';
 import { computeCacheHealth } from './cache-health.mjs';
 import { syncCliUsageIndex } from './cli-usage.mjs';
+import { apportionCounts, estimateCompactedPending } from './context-math.mjs';
 import { modelContextReference } from './context-ref.mjs';
 import { sharedIndexStore } from './index-db.mjs';
 import {
@@ -33,7 +34,11 @@ import {
   sanitizePricingOverrides,
   savePricingOverrides,
 } from './pricing.mjs';
-import { readConversationModelRouting, readLatestPromptAudit } from './proto-wire.mjs';
+import {
+  readConversationCompactionState,
+  readConversationModelRouting,
+  readLatestPromptAudit,
+} from './proto-wire.mjs';
 import { computeCycleWindow, computeQuotaPace, QuotaCalibrationEngine, windowMsForKind } from './quota.mjs';
 import { classifyRates, RATE_VERSION, summarizeRates, summarizeTtftBuckets } from './rate-quality.mjs';
 import { listConversationSummaries, searchConversationsFts } from './summaries.mjs';
@@ -841,7 +846,7 @@ async function buildSessionDetail(
     };
   }
 
-  const [lsMeta, promptAudit, dbRoutingRows] = await Promise.all([
+  const [lsMeta, promptAudit, dbRoutingRows, dbCompaction] = await Promise.all([
     lsMetaOverride
       ? Promise.resolve(lsMetaOverride)
       : skipLs
@@ -849,6 +854,7 @@ async function buildSessionDetail(
         : fetchGeneratorMetadata(safeId, { signal }),
     Promise.resolve(readLatestPromptAudit(safeId)),
     Promise.resolve(readConversationModelRouting(safeId)),
+    Promise.resolve(readConversationCompactionState(safeId)),
   ]);
   const dbRoutingByIdx = new Map();
   for (const row of Array.isArray(dbRoutingRows) ? dbRoutingRows : []) {
@@ -861,13 +867,24 @@ async function buildSessionDetail(
   const compactionIndices = new Set();
   let lastCompactionStepIdx = -1;
   let lastCompactionMs = 0;
+  let lastCompactionSummaryTokens = 0;
   for (const s of parsed.steps) {
     if (isCompactionStepType(s.type) || isCompactionStepType(s.rawType)) {
+      if (s.isSummaryCheckpoint === false) continue;
       compactionIndices.add(s.stepIndex);
       if (s.stepIndex > lastCompactionStepIdx) {
         lastCompactionStepIdx = s.stepIndex;
         lastCompactionMs = s.createdMs || 0;
+        if (!s.cleared) {
+          lastCompactionSummaryTokens = s.summaryTokens || s.estimatedTokens || 0;
+        }
       }
+    }
+  }
+  if (dbCompaction?.available && dbCompaction.latestActiveSummary) {
+    const dbSum = dbCompaction.latestActiveSummary;
+    if (dbSum.stepIndex >= lastCompactionStepIdx && dbSum.summaryTokens > 0) {
+      lastCompactionSummaryTokens = dbSum.summaryTokens;
     }
   }
 
@@ -1104,7 +1121,7 @@ async function buildSessionDetail(
       }
       const pointPricingSource = pointCostMeta.source;
 
-      // Normalize the 6-band breakdown of current context window to match exact `contextTotal`
+      // Normalize the 6-band breakdown of current context window using largest-remainder apportioning
       const rawBuckets = {
         system: fixedSysTok,
         tools: fixedToolsTok,
@@ -1113,25 +1130,8 @@ async function buildSessionDetail(
         assistant: cumThinkingReplyTok,
         toolIo: cumToolIoTok,
       };
-      const rawSum = Object.values(rawBuckets).reduce((a, b) => a + b, 0);
-      const scale = rawSum > 0 && contextTotal > 0 ? contextTotal / rawSum : 1;
-      const bands = {
-        system: Math.round(rawBuckets.system * scale),
-        tools: Math.round(rawBuckets.tools * scale),
-        user: Math.round(rawBuckets.user * scale),
-        injected: Math.round(rawBuckets.injected * scale),
-        assistant: Math.round(rawBuckets.assistant * scale),
-        toolIo: Math.round(rawBuckets.toolIo * scale),
-      };
-      // Fix rounding drift on the largest band so bands sum exactly to contextTotal
-      if (contextTotal > 0) {
-        const bandSum = Object.values(bands).reduce((a, b) => a + b, 0);
-        const diff = contextTotal - bandSum;
-        if (diff !== 0) {
-          const largestKey = Object.entries(bands).sort((a, b) => b[1] - a[1])[0][0];
-          bands[largestKey] = Math.max(0, bands[largestKey] + diff);
-        }
-      }
+      const bands =
+        contextTotal > 0 ? apportionCounts(rawBuckets, contextTotal) : { ...rawBuckets };
 
       const deltaContext = timeline.length === 0 ? contextTotal : contextTotal - prevContextTotal;
       prevContextTotal = contextTotal;
@@ -1300,19 +1300,38 @@ async function buildSessionDetail(
   const hasHostUsage = Boolean(hostContextUsage?.available);
   const hasHostGroups = Boolean(hasHostUsage && hostContextUsage.groups?.length > 0);
   const usePostCompactionHost = Boolean(postCompaction && hasHostUsage);
+  const compactedPending = Boolean(postCompaction && !hasHostUsage && baseContextTokens > 0);
 
-  const currentContextTokens = usePostCompactionHost
-    ? hostContextUsage.usedTokens
-    : activeContextPoint && (activeContextPoint.hasActualUsage || activeContextPoint.contextTotal > 0)
-      ? activeContextPoint.contextTotal
-      : hasHostUsage
-        ? hostContextUsage.usedTokens
-        : null;
   const finalMaxCtx =
     (usePostCompactionHost && hostContextUsage.maxTokens > 0 ? hostContextUsage.maxTokens : null) ??
     (activeContextPoint?.maxContextTokens > 0 ? activeContextPoint.maxContextTokens : null) ??
     (hasHostUsage && hostContextUsage.maxTokens > 0 ? hostContextUsage.maxTokens : null) ??
     null;
+
+  const pendingEstimate = compactedPending
+    ? estimateCompactedPending({
+        baseUsedTokens: baseContextTokens,
+        fixedTokens: fixedSysTok + fixedToolsTok,
+        summaryTokens: lastCompactionSummaryTokens,
+        maxContextTokens: finalMaxCtx,
+      })
+    : null;
+
+  const currentContextTokens = usePostCompactionHost
+    ? hostContextUsage.usedTokens
+    : compactedPending
+      ? pendingEstimate.estimatedUsedTokens
+      : activeContextPoint && (activeContextPoint.hasActualUsage || activeContextPoint.contextTotal > 0)
+        ? activeContextPoint.contextTotal
+        : hasHostUsage
+          ? hostContextUsage.usedTokens
+          : null;
+  const preCompactUsedTokens =
+    (usePostCompactionHost || compactedPending) && baseContextTokens > 0 ? baseContextTokens : null;
+  const preCompactPressurePct =
+    preCompactUsedTokens !== null && finalMaxCtx !== null && finalMaxCtx > 0
+      ? Math.round((preCompactUsedTokens / finalMaxCtx) * 1000) / 10
+      : null;
   const pressurePct =
     finalMaxCtx !== null && finalMaxCtx > 0 && currentContextTokens !== null
       ? Math.round((currentContextTokens / finalMaxCtx) * 1000) / 10
@@ -1335,11 +1354,12 @@ async function buildSessionDetail(
     const chatTotal = (gMap.get('chatMessages') || 0) + (gMap.get('other') || 0);
     const estChatSum =
       (resolvedBands.user || 0) + (resolvedBands.assistant || 0) + (resolvedBands.toolIo || 0);
-    const userShare = estChatSum > 0 ? (resolvedBands.user || 0) / estChatSum : 0.35;
-    const asstShare = estChatSum > 0 ? (resolvedBands.assistant || 0) / estChatSum : 0.35;
-    const mappedUser = Math.round(chatTotal * userShare);
-    const mappedAsst = Math.round(chatTotal * asstShare);
-    const mappedToolIo = Math.max(0, chatTotal - mappedUser - mappedAsst);
+    const chatSplit = apportionCounts(
+      estChatSum > 0
+        ? { user: resolvedBands.user || 0, assistant: resolvedBands.assistant || 0, toolIo: resolvedBands.toolIo || 0 }
+        : { user: 35, assistant: 35, toolIo: 30 },
+      chatTotal,
+    );
     resolvedBands = {
       system: gMap.get('systemPrompt') || 0,
       tools: (gMap.get('tools') || 0) + (gMap.get('mcpTools') || 0),
@@ -1348,22 +1368,25 @@ async function buildSessionDetail(
         (gMap.get('skills') || 0) +
         (gMap.get('plugins') || 0) +
         (gMap.get('subagents') || 0),
-      user: mappedUser,
-      assistant: mappedAsst,
-      toolIo: mappedToolIo,
+      user: chatSplit.user,
+      assistant: chatSplit.assistant,
+      toolIo: chatSplit.toolIo,
     };
   } else if (usePostCompactionHost && currentContextTokens !== null && currentContextTokens >= 0) {
-    // Scalar-only host post-compaction frame: rescale existing bands proportionally to the compacted total
-    const bandSum = Object.values(resolvedBands).reduce((a, b) => a + b, 0);
-    const ratio = bandSum > 0 ? currentContextTokens / bandSum : 0;
-    resolvedBands = {
-      system: Math.round((resolvedBands.system || 0) * ratio),
-      tools: Math.round((resolvedBands.tools || 0) * ratio),
-      user: Math.round((resolvedBands.user || 0) * ratio),
-      injected: Math.round((resolvedBands.injected || 0) * ratio),
-      assistant: Math.round((resolvedBands.assistant || 0) * ratio),
-      toolIo: Math.round((resolvedBands.toolIo || 0) * ratio),
-    };
+    // Scalar-only host post-compaction frame: rescale existing bands using largest-remainder apportioning
+    resolvedBands = apportionCounts(resolvedBands, currentContextTokens);
+  } else if (compactedPending && currentContextTokens !== null && currentContextTokens >= 0) {
+    resolvedBands = apportionCounts(
+      {
+        system: fixedSysTok,
+        tools: fixedToolsTok,
+        user: 0,
+        injected: lastCompactionSummaryTokens,
+        assistant: 0,
+        toolIo: 0,
+      },
+      currentContextTokens,
+    );
   }
   const totalPromptSum = totalInput + totalCacheRead + totalCacheWrite;
   const overallCacheHitRate =
@@ -1433,6 +1456,9 @@ async function buildSessionDetail(
       modelReferenceLabel: modelRef?.label ?? null,
       pressurePct,
       postCompaction: usePostCompactionHost,
+      compactedPending,
+      preCompactUsedTokens,
+      preCompactPressurePct,
       mediaCount,
       fileReads: activity.fileTotals.reads,
       fileWrites: activity.fileTotals.writes + activity.fileTotals.edits,
@@ -1507,7 +1533,10 @@ async function buildSessionDetail(
       source: hasHostGroups ? 'host' : 'estimate',
       hostGroups: hasHostGroups ? hostContextUsage.groups : null,
       postCompaction: usePostCompactionHost,
-      approximate: !hasHostGroups || usePostCompactionHost,
+      compactedPending,
+      preCompactUsedTokens,
+      preCompactPressurePct,
+      approximate: !hasHostGroups || usePostCompactionHost || compactedPending,
     },
     promptAuditSummary: {
       available: promptAudit.available,
@@ -2911,6 +2940,9 @@ async function buildHudSnapshot(params = {}, context = {}) {
       modelReferenceLabel: detail.contextStats.modelReferenceLabel ?? null,
       source: detail.currentWindow.source,
       postCompaction: Boolean(detail.contextStats.postCompaction),
+      compactedPending: Boolean(detail.contextStats.compactedPending),
+      preCompactUsedTokens: detail.contextStats.preCompactUsedTokens ?? null,
+      preCompactPressurePct: detail.contextStats.preCompactPressurePct ?? null,
       approximate: detail.currentWindow.approximate,
       hostGroups,
       bands: detail.currentWindow.bands || null,
